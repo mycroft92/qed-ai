@@ -1,0 +1,18 @@
+.language = c
+
+define scoped(&flag : i32) : void {
+  local &a : i32;
+  local &b : i32;
+  capture &outer : *i32;
+
+  #entry [start]:
+    var_begin &a : i32
+    var_begin &b : i32
+    store &a <- 1 : i32
+    abstract
+    store &b <- 2 : i32
+    var_end &b
+    nullify &b
+    exit_scope &a, &outer
+    ret
+}

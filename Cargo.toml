@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["crates/qed-ir", "crates/qed-textual"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/mycroft92/qed-ai"
+
+[workspace.dependencies]
+qed-ir = { path = "crates/qed-ir" }
+qed-textual = { path = "crates/qed-textual" }
+
+indexmap = "2"
+thiserror = "2"

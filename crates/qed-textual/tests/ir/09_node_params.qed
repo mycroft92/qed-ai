@@ -1,0 +1,18 @@
+.language = c
+
+define count(&n : i32) : i32 {
+  #entry [start]:
+    %n0 = load &n : i32
+    jmp #loop(0, %n0)
+
+  #loop(%i : i32, %limit : i32) [join]:
+    jmp #body, #exit
+
+  #body [prune]:
+    prune [while] %i < %limit
+    jmp #loop(%i + 1, %limit)
+
+  #exit [prune]:
+    prune [while] not %i < %limit
+    ret %i
+}

@@ -1,0 +1,10 @@
+[package]
+name = "qed-ir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "QED core intermediate representation: typed, language-neutral, semantically inert."
+
+[dependencies]
+indexmap.workspace = true

@@ -1,0 +1,15 @@
+.language = c
+.source = "scalars.c"
+
+define add3(&a : i32, &b : i32) : i32 !4:1 {
+  local &sum : i32;
+
+  #entry [start]:
+    var_begin &sum : i32
+    %n0 = load &a : i32 !5:12
+    %n1 = load &b : i32 !5:16
+    store &sum <- %n0 + %n1 + 3 : i32 !5:3
+    %n2 = load &sum : i32
+    exit_scope &sum
+    ret %n2
+}

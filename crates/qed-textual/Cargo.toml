@@ -1,0 +1,11 @@
+[package]
+name = "qed-textual"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Human-readable, human-writable textual syntax for the QED IR."
+
+[dependencies]
+qed-ir.workspace = true
+thiserror.workspace = true

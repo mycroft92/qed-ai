@@ -1,0 +1,11 @@
+.language = c
+
+define first(&xs : *[4]i32, &ys : *[]i32) : i32 {
+  #entry [start]:
+    %n0 = load &xs : *[4]i32
+    %n1 = load %n0[0] : i32
+    %n2 = load %n0[%n1 + 1] : i32
+    %n3 = load &ys : *[]i32
+    store %n3[%n1] <- %n2 : i32
+    ret %n1 + %n2
+}

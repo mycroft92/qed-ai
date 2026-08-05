@@ -1,0 +1,29 @@
+.language = cpp
+
+define risky(&flag : i32) : i32 {
+  local &x : i32;
+
+  #entry [start] unwind #cleanup:
+    var_begin &x : i32
+    %n0 = load &flag : i32
+    jmp #raise, #ok
+
+  #raise [prune]:
+    prune [if] %n0 == 0
+    throw exn %n0
+
+  #ok [prune]:
+    prune [if] not %n0 == 0
+    store &x <- 1 : i32
+    jmp #done
+
+  #cleanup:
+    catch_entry
+    nullify &x
+    ret -1
+
+  #done [exit]:
+    %n1 = load &x : i32
+    var_end &x
+    ret %n1
+}

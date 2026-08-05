@@ -1,0 +1,6 @@
+.language = c
+
+define answer() : i32 {
+  #entry [start]:
+    ret 42
+}

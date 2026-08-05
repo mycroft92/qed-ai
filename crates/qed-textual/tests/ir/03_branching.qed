@@ -1,0 +1,24 @@
+.language = c
+
+define max(&a : i32, &b : i32) : i32 {
+  local &best : i32;
+
+  #entry [start]:
+    %n0 = load &a : i32
+    %n1 = load &b : i32
+    jmp #then, #else
+
+  #then [prune]:
+    prune [if] %n0 > %n1
+    store &best <- %n0 : i32
+    jmp #join
+
+  #else [prune]:
+    prune [if] not %n0 > %n1
+    store &best <- %n1 : i32
+    jmp #join
+
+  #join [join]:
+    %n2 = load &best : i32
+    ret %n2
+}

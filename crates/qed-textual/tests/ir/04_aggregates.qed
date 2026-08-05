@@ -1,0 +1,23 @@
+.language = cpp
+
+type Point {
+  x : i32;
+  y : i32;
+}
+
+.Immutable
+type Point3 : Point {
+  z : i32;
+  method Point3::norm;
+}
+
+global @origin : Point
+
+define norm1(&p : *Point) : i32 {
+  #entry [start]:
+    %n0 = load &p : *Point
+    %n1 = load %n0.Point.x : i32
+    %n2 = load %n0.Point.y : i32
+    %n3 = load @origin.Point.x : i32
+    ret %n1 + %n2 - %n3
+}
