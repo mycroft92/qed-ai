@@ -34,6 +34,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "qed-cli"
+version = "0.1.0"
+dependencies = [
+ "qed-ir",
+ "qed-textual",
+]
+
+[[package]]
 name = "qed-ir"
 version = "0.1.0"
 dependencies = [

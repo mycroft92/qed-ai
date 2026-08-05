@@ -1,0 +1,99 @@
+.language = c
+.source = "basics.c"
+
+type Point {
+  x : i32;
+  y : i32;
+}
+
+global @origin_x : i32 !3:5
+
+define max(&a : i32, &b : i32) : i32 !5:5 {
+  local &best : i32;
+
+  #entry [start]:
+    var_begin &best : i32 !6:7
+    %n0 = load &a : i32 !7:7
+    %n1 = load &b : i32 !7:11
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n0 > %n1 !7:7
+    %n2 = load &a : i32 !7:23
+    store &best <- %n2 : i32 !7:16
+    jmp #if_join_2
+
+  #if_else_1 [prune]:
+    prune [if] not %n0 > %n1 !7:7
+    %n3 = load &b : i32 !7:42
+    store &best <- %n3 : i32 !7:35
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    %n4 = load &best : i32 !8:10
+    ret %n4
+}
+
+define sum_to(&n : i32) : i32 !11:5 {
+  local &total : i32;
+  local &i : i32;
+
+  #entry [start]:
+    var_begin &total : i32 !12:7
+    store &total <- 0 : i32 !12:15
+    var_begin &i : i32 !13:12
+    store &i <- 0 : i32 !13:16
+    jmp #for_head_0
+
+  #for_head_0 [join]:
+    %n0 = load &i : i32 !13:19
+    %n1 = load &n : i32 !13:23
+    jmp #for_body_1, #for_exit_3
+
+  #for_body_1 [prune]:
+    prune [for] %n0 < %n1 !13:19
+    %n2 = load &total : i32 !14:5
+    %n3 = load &i : i32 !14:14
+    store &total <- %n2 + %n3 : i32 !14:5
+    jmp #for_step_2
+
+  #for_exit_3 [prune]:
+    prune [for] not %n0 < %n1 !13:19
+    %n5 = load &total : i32 !16:10
+    ret %n5
+
+  #for_step_2:
+    %n4 = load &i : i32 !13:26
+    store &i <- %n4 + 1 : i32 !13:26
+    jmp #for_head_0
+}
+
+define norm1(&p : *Point) : i32 !19:5 {
+  #entry [start]:
+    %n0 = load &p : *Point !20:10
+    %n1 = load %n0.Point.x : i32 !20:10
+    %n2 = load &p : *Point !20:17
+    %n3 = load %n2.Point.y : i32 !20:17
+    %n4 = load @origin_x : i32 !20:24
+    ret %n1 + %n3 - %n4
+}
+
+define countdown(&n : i32) : i32 !23:5 {
+  #entry [start]:
+    jmp #while_head_0
+
+  #while_head_0 [join]:
+    %n0 = load &n : i32 !24:10
+    jmp #while_body_1, #while_exit_2
+
+  #while_body_1 [prune]:
+    prune [while] %n0 > 0 !24:10
+    %n1 = load &n : i32 !24:23
+    store &n <- %n1 - 1 : i32 !24:19
+    jmp #while_head_0
+
+  #while_exit_2 [prune]:
+    prune [while] not %n0 > 0 !24:10
+    %n2 = load &n : i32 !25:10
+    ret %n2
+}

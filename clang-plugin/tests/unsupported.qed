@@ -1,0 +1,14 @@
+.language = c
+.source = "unsupported.c"
+
+declare short_circuit(&a : i32, &b : i32) : i32 !4:5
+
+declare ternary(&a : i32) : i32 !6:5
+
+declare with_switch(&a : i32) : i32 !8:5
+
+define fine(&a : i32) : i32 !12:5 {
+  #entry [start]:
+    %n0 = load &a : i32 !12:26
+    ret %n0 + 1
+}

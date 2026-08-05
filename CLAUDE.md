@@ -314,9 +314,11 @@ doing something a Rust crate could do, move it.
 
 The sequence matters; each step exercises the previous one's weak points.
 
-1. `qed-ir` + `qed-textual` — types, interners, textual round-trip. No analysis.
-2. `qed-frontend-c` + the Clang plugin — a C subset first; no varargs, no
-   bitfields, no C++.
+1. `qed-ir` + `qed-textual` — types, interners, textual round-trip, and a
+   well-formedness pass a frontend can check itself against. No analysis. *Done.*
+2. The Clang plugin — a C subset first; no varargs, no bitfields, no C++.
+   *Structured control flow, memory-resident locals, structs, and calls done;
+   `switch`, `goto`, and short-circuit operators outstanding.*
 3. `qed-absint` core — domain traits, combinator kit, proptest laws, WTO
    fixpoint. Validated with constant propagation, then intervals. Toy checkers,
    real framework.

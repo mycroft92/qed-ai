@@ -1,0 +1,106 @@
+//===- FunctionLowering.h - Clang function bodies to QED textual IR -------===//
+//
+// Lowering is all-or-nothing per procedure. When the walker meets a construct
+// it does not model, it abandons the body and the module emitter writes a
+// `declare` instead of a `define`. A procedure with no body is the IR's honest
+// way of saying "this module does not know what this does" — much better than
+// a body with a plausible-looking hole in it.
+//
+//===----------------------------------------------------------------------===//
+
+#ifndef QED_FUNCTIONLOWERING_H
+#define QED_FUNCTIONLOWERING_H
+
+#include "TextIR.h"
+#include "TypeLowering.h"
+
+#include "clang/AST/ASTContext.h"
+#include "clang/AST/Decl.h"
+#include "clang/AST/Expr.h"
+#include "clang/AST/Stmt.h"
+
+#include <map>
+#include <string>
+#include <vector>
+
+namespace qed {
+
+class FunctionLowering {
+public:
+  FunctionLowering(clang::ASTContext &Ctx, TypeLowering &Types)
+      : Ctx(Ctx), Types(Types) {}
+
+  /// The `define ...` block for `FD`, or an empty string if its body could not
+  /// be lowered. `failureReason()` then says why.
+  std::string lower(const clang::FunctionDecl *FD);
+
+  const std::string &failureReason() const { return Failure; }
+
+private:
+  // -- bookkeeping ---------------------------------------------------------
+
+  /// Abandon this procedure. The first reason recorded is the one reported.
+  void fail(const std::string &Reason);
+  bool failed() const { return !Failure.empty(); }
+
+  std::string fresh();
+  std::string freshLabel(const char *Prefix);
+  std::string varName(const clang::VarDecl *VD);
+  std::string locOf(clang::SourceLocation SLoc);
+
+  unsigned newNode(const std::string &Label, const char *Kind = "");
+  void emit(const std::string &Instr);
+  void terminate(const std::string &Text);
+  bool terminated() const;
+
+  // -- statements ----------------------------------------------------------
+
+  void stmt(const clang::Stmt *S);
+  void compoundStmt(const clang::CompoundStmt *S);
+  void declStmt(const clang::DeclStmt *S);
+  void ifStmt(const clang::IfStmt *S);
+  void whileStmt(const clang::WhileStmt *S);
+  void doStmt(const clang::DoStmt *S);
+  void forStmt(const clang::ForStmt *S);
+  void returnStmt(const clang::ReturnStmt *S);
+
+  // -- expressions ---------------------------------------------------------
+
+  /// Text denoting the *value* of `E`, hoisting any loads or calls into the
+  /// current node first.
+  std::string rvalue(const clang::Expr *E);
+  /// Text denoting the *address* of `E`.
+  std::string lvalue(const clang::Expr *E);
+  /// Lower `E` for its side effects, discarding any value.
+  void discard(const clang::Expr *E);
+
+  std::string call(const clang::CallExpr *E, bool WantValue);
+  std::string assign(const clang::BinaryOperator *E);
+  std::string typeOf(const clang::Expr *E);
+
+  clang::ASTContext &Ctx;
+  TypeLowering &Types;
+
+  std::string Failure;
+  unsigned NextTemp = 0;
+  unsigned NextLabel = 0;
+
+  std::vector<NodeBuf> Nodes;
+  unsigned Cur = 0;
+  std::vector<bool> Terminated;
+
+  std::vector<std::pair<std::string, std::string>> Locals;
+  std::map<const clang::VarDecl *, std::string> VarNames;
+  std::map<std::string, unsigned> NameUses;
+
+  /// Targets for `break` and `continue`, innermost last.
+  struct LoopTargets {
+    std::string BreakLabel;
+    std::string ContinueLabel;
+  };
+  std::vector<LoopTargets> Loops;
+};
+
+} // namespace qed
+
+#endif // QED_FUNCTIONLOWERING_H

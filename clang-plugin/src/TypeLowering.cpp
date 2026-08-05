@@ -1,0 +1,110 @@
+//===- TypeLowering.cpp ---------------------------------------------------===//
+
+#include "TypeLowering.h"
+
+#include "clang/AST/Decl.h"
+#include "clang/Basic/SourceManager.h"
+
+#include <string>
+
+using namespace clang;
+
+namespace qed {
+
+std::string TypeLowering::recordName(const RecordDecl *RD) {
+  if (!RD)
+    return {};
+  if (const auto *TD = RD->getTypedefNameForAnonDecl())
+    return TD->getName().str();
+  if (!RD->getName().empty())
+    return RD->getName().str();
+
+  // Anonymous. Derive something stable from the location so two translation
+  // units that include the same header agree.
+  auto &SM = Ctx.getSourceManager();
+  auto Loc = SM.getPresumedLoc(RD->getLocation());
+  if (Loc.isInvalid())
+    return {};
+  std::string Name = "anon_";
+  for (const char *P = Loc.getFilename(); P && *P; ++P)
+    Name += (isalnum(static_cast<unsigned char>(*P)) ? *P : '_');
+  Name += "_" + std::to_string(Loc.getLine());
+  return Name;
+}
+
+std::string TypeLowering::lower(QualType QT) {
+  if (QT.isNull())
+    return {};
+  QT = QT.getCanonicalType().getUnqualifiedType();
+
+  if (QT->isVoidType())
+    return "void";
+
+  if (const auto *BT = QT->getAs<BuiltinType>()) {
+    if (BT->getKind() == BuiltinType::Bool)
+      return "bool";
+    if (BT->isFloatingPoint()) {
+      unsigned Bits = Ctx.getTypeSize(QT);
+      if (Bits == 32)
+        return "f32";
+      if (Bits == 64)
+        return "f64";
+      return {}; // long double and friends are not modelled
+    }
+    if (BT->isInteger()) {
+      unsigned Bits = Ctx.getIntWidth(QT);
+      if (Bits != 8 && Bits != 16 && Bits != 32 && Bits != 64 && Bits != 128)
+        return {};
+      return (BT->isSignedInteger() ? "i" : "u") + std::to_string(Bits);
+    }
+    return {};
+  }
+
+  if (QT->isFunctionPointerType() || QT->isPointerType()) {
+    std::string Pointee = lower(QT->getPointeeType());
+    return Pointee.empty() ? std::string() : "*" + Pointee;
+  }
+
+  if (const auto *CAT = Ctx.getAsConstantArrayType(QT)) {
+    std::string Elem = lower(CAT->getElementType());
+    if (Elem.empty())
+      return {};
+    return "[" + std::to_string(CAT->getSize().getZExtValue()) + "]" + Elem;
+  }
+  if (const auto *AT = QT->getAsArrayTypeUnsafe()) {
+    std::string Elem = lower(AT->getElementType());
+    return Elem.empty() ? std::string() : "[]" + Elem;
+  }
+
+  if (const auto *FPT = QT->getAs<FunctionProtoType>()) {
+    std::string Ret = lower(FPT->getReturnType());
+    if (Ret.empty())
+      return {};
+    std::string Text = "fn(";
+    for (unsigned I = 0; I < FPT->getNumParams(); ++I) {
+      std::string Param = lower(FPT->getParamType(I));
+      if (Param.empty())
+        return {};
+      if (I)
+        Text += ", ";
+      Text += Param;
+    }
+    return Text + ") -> " + Ret;
+  }
+  if (const auto *FNPT = QT->getAs<FunctionNoProtoType>()) {
+    std::string Ret = lower(FNPT->getReturnType());
+    return Ret.empty() ? std::string() : "fn() -> " + Ret;
+  }
+
+  if (const auto *RT = QT->getAs<RecordType>()) {
+    std::string Name = recordName(RT->getDecl());
+    return Name; // empty when the record cannot be named
+  }
+
+  if (const auto *ET = QT->getAs<EnumType>())
+    return lower(ET->getDecl()->getIntegerType());
+
+  return {};
+}
+
+} // namespace qed

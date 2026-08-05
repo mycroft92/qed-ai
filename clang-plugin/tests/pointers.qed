@@ -1,0 +1,80 @@
+.language = c
+.source = "pointers.c"
+
+type Node {
+  value : i32;
+  next : *Node;
+}
+
+declare helper(&x : i32) : i32 !9:5
+
+define deref(&p : *i32) : i32 !3:5 {
+  #entry [start]:
+    %n0 = load &p : *i32 !3:29
+    %n1 = load %n0 : i32 !3:28
+    ret %n1
+}
+
+define elem(&xs : *i32, &i : i32) : i32 !5:5 {
+  #entry [start]:
+    %n0 = load &xs : *i32 !5:37
+    %n1 = load &i : i32 !5:40
+    %n2 = load %n0[%n1] : i32 !5:37
+    ret %n2
+}
+
+define set_head(&n : *Node, &v : i32) : void !7:6 {
+  #entry [start]:
+    %n0 = load &n : *Node !7:40
+    %n1 = load &v : i32 !7:51
+    store %n0.Node.value <- %n1 : i32 !7:40
+    ret
+}
+
+define use_helper(&a : i32) : i32 !11:5 {
+  local &r : i32;
+
+  #entry [start]:
+    var_begin &r : i32 !12:7
+    %n0 = load &a : i32 !12:18
+    %n1 = call helper(%n0 : i32) : i32 !12:11
+    store &r <- %n1 : i32 !12:11
+    %n2 = load &r : i32 !13:10
+    ret %n2 + (i32) sizeof(Node)
+}
+
+define via_pointer(&fp : *fn(i32) -> i32, &a : i32) : i32 !16:5 {
+  #entry [start]:
+    %n0 = load &fp : *fn(i32) -> i32 !16:49
+    %n1 = load &a : i32 !16:52
+    %n2 = call [indirect] %n0(%n1 : i32) : i32 !16:49
+    ret %n2
+}
+
+define do_loop(&n : i32) : i32 !18:5 {
+  local &i : i32;
+
+  #entry [start]:
+    var_begin &i : i32 !19:7
+    store &i <- 0 : i32 !19:11
+    jmp #do_body_0
+
+  #do_body_0 [join]:
+    %n0 = load &i : i32 !20:8
+    store &i <- %n0 + 1 : i32 !20:8
+    jmp #do_cond_1
+
+  #do_cond_1:
+    %n1 = load &i : i32 !20:22
+    %n2 = load &n : i32 !20:26
+    jmp #do_again_3, #do_exit_2
+
+  #do_again_3 [prune]:
+    prune [while] %n1 < %n2 !20:22
+    jmp #do_body_0
+
+  #do_exit_2 [prune]:
+    prune [while] not %n1 < %n2 !20:22
+    %n3 = load &i : i32 !21:10
+    ret %n3
+}

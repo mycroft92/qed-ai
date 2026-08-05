@@ -1,0 +1,19 @@
+[package]
+name = "qed-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Command-line entry point for QED."
+
+[[bin]]
+name = "qed"
+path = "src/main.rs"
+
+[dev-dependencies]
+qed-ir.workspace = true
+qed-textual.workspace = true
+
+[dependencies]
+qed-ir.workspace = true
+qed-textual.workspace = true
