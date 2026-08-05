@@ -97,8 +97,13 @@ std::string TypeLowering::lower(QualType QT) {
   }
 
   if (const auto *RT = QT->getAs<RecordType>()) {
-    std::string Name = recordName(RT->getDecl());
-    return Name; // empty when the record cannot be named
+    // Unions overlay their fields, which the IR's per-field addressing cannot
+    // express. Refusing the type is what makes the enclosing procedure come
+    // out as a `declare` rather than as a body that quietly treats a union as
+    // a struct.
+    if (RT->getDecl()->isUnion())
+      return {};
+    return recordName(RT->getDecl()); // empty when the record cannot be named
   }
 
   if (const auto *ET = QT->getAs<EnumType>())

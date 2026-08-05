@@ -62,6 +62,8 @@ private:
   void whileStmt(const clang::WhileStmt *S);
   void doStmt(const clang::DoStmt *S);
   void forStmt(const clang::ForStmt *S);
+  void switchStmt(const clang::SwitchStmt *S);
+  void labelStmt(const clang::LabelStmt *S);
   void returnStmt(const clang::ReturnStmt *S);
 
   // -- expressions ---------------------------------------------------------
@@ -78,6 +80,18 @@ private:
   std::string assign(const clang::BinaryOperator *E);
   std::string typeOf(const clang::Expr *E);
 
+  /// `&&` and `||`, which need real control flow: the right operand must not
+  /// be evaluated when the left one already decides the answer.
+  std::string shortCircuit(const clang::BinaryOperator *E);
+  /// `c ? a : b`, by the same construction.
+  std::string conditional(const clang::ConditionalOperator *E);
+  /// Declare a fresh local to carry a value across a control-flow join.
+  std::string synthLocal(const std::string &Ty, const char *Prefix);
+  /// `Text` compared against the zero of `E`'s type, yielding 0 or 1.
+  std::string nonzero(const clang::Expr *E, const std::string &Text);
+  /// The node label a `goto` target is known by.
+  std::string labelNode(const clang::LabelDecl *LD);
+
   clang::ASTContext &Ctx;
   TypeLowering &Types;
 
@@ -92,6 +106,7 @@ private:
   std::vector<std::pair<std::string, std::string>> Locals;
   std::map<const clang::VarDecl *, std::string> VarNames;
   std::map<std::string, unsigned> NameUses;
+  std::map<const clang::LabelDecl *, std::string> LabelNodes;
 
   /// Targets for `break` and `continue`, innermost last.
   struct LoopTargets {

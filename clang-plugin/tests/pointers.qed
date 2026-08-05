@@ -67,14 +67,17 @@ define do_loop(&n : i32) : i32 !18:5 {
   #do_cond_1:
     %n1 = load &i : i32 !20:22
     %n2 = load &n : i32 !20:26
-    jmp #do_again_3, #do_exit_2
+    jmp #do_again_4, #do_exit_2
 
-  #do_again_3 [prune]:
+  #do_again_4 [prune]:
     prune [while] %n1 < %n2 !20:22
     jmp #do_body_0
 
   #do_exit_2 [prune]:
     prune [while] not %n1 < %n2 !20:22
+    jmp #do_after_3
+
+  #do_after_3 [join]:
     %n3 = load &i : i32 !21:10
     ret %n3
 }

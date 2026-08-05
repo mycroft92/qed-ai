@@ -63,11 +63,24 @@ are single-assignment by construction.
 
 | Modelled | Not yet |
 |---|---|
-| `if`, `while`, `do`, `for`, `break`, `continue`, `return` | `switch`, `goto`, labels |
-| assignment, compound assignment, `++`/`--` | `&&`, `\|\|`, `?:` (need short-circuit control flow) |
-| arithmetic, comparison, bitwise, casts, `sizeof` | `,`, statement expressions |
+| `if`, `while`, `do`, `for`, `switch`, `break`, `continue`, `goto`, labels, `return` | GNU case ranges, computed `goto` |
+| `&&`, `||`, `?:` — via a synthetic local across the join | the GNU `a ?: b` shorthand |
+| assignment, compound assignment, `++`/`--` | `,`, statement expressions |
+| arithmetic, comparison, bitwise, casts, `sizeof` | |
 | calls, indirect calls, function pointers | variadics |
 | structs, fields, arrays, pointers, globals, enums | unions, bitfields, C++ classes |
+
+Two invariants in the control-flow lowering are easy to get wrong and worth
+stating, because both produce IR that validates cleanly while asserting
+something false:
+
+- **A loop's `break` target must sit after the exit prune, not on it.** The
+  exit node begins with `prune not <condition>`; reaching it via `break` does
+  not establish that the condition failed. Each loop therefore has a separate
+  `_after` join node, and `break` targets that.
+- **A `switch` case needs a `hit` node separate from its `body` node.** The
+  body is also the fallthrough target of the previous case, where the case's
+  equality does *not* hold, so the prune cannot live in the body.
 
 Lowering is **all-or-nothing per procedure**. On meeting anything unmodelled,
 the walker abandons the body and the emitter writes a `declare` instead of a

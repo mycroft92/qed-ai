@@ -161,10 +161,17 @@ fn unsupported_constructs_become_bodiless_declarations() {
 
     // What we model gets a body; what we do not is declared, never faked.
     assert_eq!(defined, vec!["fine"], "declared: {declared:?}");
-    for name in ["short_circuit", "ternary", "with_switch"] {
+    for name in ["comma", "gnu_elvis", "variadic"] {
         assert!(
             declared.iter().any(|d| d == name),
             "`{name}` should be declared without a body; declared: {declared:?}"
         );
     }
+    // `read_union` takes a union, which has no representable type — so it
+    // cannot even be declared. Dropping it is right: a caller then shows up as
+    // an undeclared callee rather than as a call to a mistyped signature.
+    assert!(
+        !declared.iter().any(|d| d == "read_union"),
+        "declared: {declared:?}"
+    );
 }

@@ -93,6 +93,12 @@ void FunctionLowering::stmt(const Stmt *S) {
     return doStmt(cast<DoStmt>(S));
   case Stmt::ForStmtClass:
     return forStmt(cast<ForStmt>(S));
+  case Stmt::SwitchStmtClass:
+    return switchStmt(cast<SwitchStmt>(S));
+  case Stmt::LabelStmtClass:
+    return labelStmt(cast<LabelStmt>(S));
+  case Stmt::GotoStmtClass:
+    return terminate("jmp #" + labelNode(cast<GotoStmt>(S)->getLabel()));
   case Stmt::ReturnStmtClass:
     return returnStmt(cast<ReturnStmt>(S));
   case Stmt::NullStmtClass:
@@ -102,7 +108,7 @@ void FunctionLowering::stmt(const Stmt *S) {
       return fail("`break` outside a loop");
     return terminate("jmp #" + Loops.back().BreakLabel);
   case Stmt::ContinueStmtClass:
-    if (Loops.empty())
+    if (Loops.empty() || Loops.back().ContinueLabel.empty())
       return fail("`continue` outside a loop");
     return terminate("jmp #" + Loops.back().ContinueLabel);
   default:
@@ -117,7 +123,11 @@ void FunctionLowering::stmt(const Stmt *S) {
 
 void FunctionLowering::compoundStmt(const CompoundStmt *S) {
   for (const Stmt *Child : S->body()) {
-    if (failed() || terminated())
+    if (failed())
+      return;
+    // Code after a `return`, `break`, or `goto` is unreachable — unless it
+    // carries a label, which starts a fresh node something can jump to.
+    if (terminated() && !isa<LabelStmt>(Child))
       return;
     stmt(Child);
   }
@@ -218,6 +228,7 @@ void FunctionLowering::whileStmt(const WhileStmt *S) {
 
   std::string BodyLabel = freshLabel("while_body");
   std::string ExitLabel = freshLabel("while_exit");
+  std::string AfterLabel = freshLabel("while_after");
   unsigned BodyIdx = newNode(BodyLabel, "prune");
   unsigned ExitIdx = newNode(ExitLabel, "prune");
   Nodes[BranchIdx].Terminator = "jmp #" + BodyLabel + ", #" + ExitLabel;
@@ -227,24 +238,31 @@ void FunctionLowering::whileStmt(const WhileStmt *S) {
 
   Cur = BodyIdx;
   emit("prune [while] " + Cond + Loc);
-  Loops.push_back({ExitLabel, HeadLabel});
+  // `break` targets the node *after* the exit prune. Jumping straight to the
+  // prune node would assert the loop condition failed, which a `break` does
+  // not establish.
+  Loops.push_back({AfterLabel, HeadLabel});
   stmt(S->getBody());
   Loops.pop_back();
   terminate("jmp #" + HeadLabel);
 
   Cur = ExitIdx;
   emit("prune [while] not " + Cond + Loc);
+  terminate("jmp #" + AfterLabel);
+
+  Cur = newNode(AfterLabel, "join");
 }
 
 void FunctionLowering::doStmt(const DoStmt *S) {
   std::string BodyLabel = freshLabel("do_body");
   std::string CondLabel = freshLabel("do_cond");
   std::string ExitLabel = freshLabel("do_exit");
+  std::string AfterLabel = freshLabel("do_after");
   unsigned BodyIdx = newNode(BodyLabel, "join");
   terminate("jmp #" + BodyLabel);
 
   Cur = BodyIdx;
-  Loops.push_back({ExitLabel, CondLabel});
+  Loops.push_back({AfterLabel, CondLabel});
   stmt(S->getBody());
   Loops.pop_back();
   terminate("jmp #" + CondLabel);
@@ -269,6 +287,9 @@ void FunctionLowering::doStmt(const DoStmt *S) {
 
   Cur = ExitIdx;
   emit("prune [while] not " + Cond + Loc);
+  terminate("jmp #" + AfterLabel);
+
+  Cur = newNode(AfterLabel, "join");
 }
 
 void FunctionLowering::forStmt(const ForStmt *S) {
@@ -288,6 +309,7 @@ void FunctionLowering::forStmt(const ForStmt *S) {
   std::string BodyLabel = freshLabel("for_body");
   std::string StepLabel = freshLabel("for_step");
   std::string ExitLabel = freshLabel("for_exit");
+  std::string AfterLabel = freshLabel("for_after");
 
   std::string Cond;
   std::string Loc;
@@ -300,7 +322,8 @@ void FunctionLowering::forStmt(const ForStmt *S) {
   unsigned BranchIdx = Cur;
 
   unsigned BodyIdx = newNode(BodyLabel, S->getCond() ? "prune" : "");
-  unsigned ExitIdx = newNode(ExitLabel, "prune");
+  // `for (;;)` has no exit prune at all; the only way out is a `break`.
+  unsigned ExitIdx = S->getCond() ? newNode(ExitLabel, "prune") : 0;
   Nodes[BranchIdx].Terminator =
       S->getCond() ? "jmp #" + BodyLabel + ", #" + ExitLabel : "jmp #" + BodyLabel;
   Terminated[BranchIdx] = true;
@@ -308,7 +331,7 @@ void FunctionLowering::forStmt(const ForStmt *S) {
   Cur = BodyIdx;
   if (S->getCond())
     emit("prune [for] " + Cond + Loc);
-  Loops.push_back({ExitLabel, StepLabel});
+  Loops.push_back({AfterLabel, StepLabel});
   stmt(S->getBody());
   Loops.pop_back();
   terminate("jmp #" + StepLabel);
@@ -319,9 +342,151 @@ void FunctionLowering::forStmt(const ForStmt *S) {
     discard(S->getInc());
   terminate("jmp #" + HeadLabel);
 
-  Cur = ExitIdx;
-  if (S->getCond())
+  if (S->getCond()) {
+    Cur = ExitIdx;
     emit("prune [for] not " + Cond + Loc);
+    terminate("jmp #" + AfterLabel);
+  }
+
+  Cur = newNode(AfterLabel, "join");
+}
+
+std::string FunctionLowering::labelNode(const LabelDecl *LD) {
+  auto It = LabelNodes.find(LD);
+  if (It != LabelNodes.end())
+    return It->second;
+  std::string Name = "label_" + LD->getName().str();
+  LabelNodes[LD] = Name;
+  return Name;
+}
+
+void FunctionLowering::labelStmt(const LabelStmt *S) {
+  std::string Name = labelNode(S->getDecl());
+  // A label is always a join: the fallthrough edge plus every `goto`.
+  unsigned Idx = newNode(Name, "join");
+  terminate("jmp #" + Name);
+  Cur = Idx;
+  stmt(S->getSubStmt());
+}
+
+/// C's `switch` becomes a chain of two-way tests. Each case gets a `hit` node
+/// carrying the equality prune and a separate `body` node, because the body is
+/// also the fallthrough target of the previous case — where the equality does
+/// *not* hold, and asserting it would be unsound.
+void FunctionLowering::switchStmt(const SwitchStmt *S) {
+  if (S->getInit() || S->getConditionVariable())
+    return fail("`switch` with an initializer or condition variable");
+
+  const auto *Body = dyn_cast_or_null<CompoundStmt>(S->getBody());
+  if (!Body)
+    return fail("`switch` whose body is not a compound statement");
+
+  std::string Subject = rvalue(S->getCond());
+  if (failed())
+    return;
+  std::string Loc = locOf(S->getCond()->getBeginLoc());
+
+  // Split the body into sections, one per case label, in source order.
+  struct Section {
+    const SwitchCase *Label; // null for statements before the first label
+    std::vector<const Stmt *> Stmts;
+    std::string BodyLabel;
+  };
+  std::vector<Section> Sections;
+  Sections.push_back({nullptr, {}, freshLabel("sw_body")});
+
+  for (const Stmt *Child : Body->body()) {
+    const Stmt *Current = Child;
+    while (const auto *Case = dyn_cast<SwitchCase>(Current)) {
+      if (const auto *C = dyn_cast<CaseStmt>(Case))
+        if (C->getRHS())
+          return fail("GNU case ranges are not modelled");
+      Sections.push_back({Case, {}, freshLabel("sw_body")});
+      Current = Case->getSubStmt();
+    }
+    if (!isa<NullStmt>(Current))
+      Sections.back().Stmts.push_back(Current);
+  }
+  if (!Sections.front().Stmts.empty())
+    return fail("statements before the first `case` are unreachable");
+  Sections.erase(Sections.begin());
+  if (Sections.empty())
+    return fail("`switch` with no cases");
+
+  std::string ExitLabel = freshLabel("sw_exit");
+
+  // The test chain: miss_i falls to test_{i+1}, and the last miss goes to the
+  // default body, or out of the switch when there is none.
+  std::string DefaultTarget = ExitLabel;
+  for (const Section &Sec : Sections)
+    if (isa<DefaultStmt>(Sec.Label))
+      DefaultTarget = Sec.BodyLabel;
+
+  std::vector<std::string> HitLabels, MissLabels;
+  for (const Section &Sec : Sections) {
+    bool IsDefault = isa<DefaultStmt>(Sec.Label);
+    HitLabels.push_back(IsDefault ? std::string() : freshLabel("sw_hit"));
+    MissLabels.push_back(IsDefault ? std::string() : freshLabel("sw_miss"));
+  }
+
+  // Build the chain of test nodes ahead of the bodies so the emitted order
+  // reads top to bottom.
+  std::vector<unsigned> HitIdx(Sections.size(), 0);
+  std::vector<unsigned> MissIdx(Sections.size(), 0);
+  std::vector<std::string> CaseValue(Sections.size());
+
+  unsigned Pending = Cur; // the node that jumps into the first test
+  for (size_t I = 0; I < Sections.size(); ++I) {
+    if (HitLabels[I].empty())
+      continue; // `default` is not tested, only fallen into
+    const auto *Case = cast<CaseStmt>(Sections[I].Label);
+    Expr::EvalResult Eval;
+    if (!Case->getLHS()->EvaluateAsInt(Eval, Ctx))
+      return fail("`case` label is not a constant expression");
+    llvm::SmallString<32> Text;
+    Eval.Val.getInt().toString(Text, 10, true);
+    CaseValue[I] = Text.str().str();
+
+    HitIdx[I] = newNode(HitLabels[I], "prune");
+    MissIdx[I] = newNode(MissLabels[I], "prune");
+    Nodes[Pending].Terminator =
+        "jmp #" + HitLabels[I] + ", #" + MissLabels[I];
+    Terminated[Pending] = true;
+
+    Cur = HitIdx[I];
+    emit("prune [switch] " + Subject + " == " + CaseValue[I] + Loc);
+    terminate("jmp #" + Sections[I].BodyLabel);
+
+    Cur = MissIdx[I];
+    emit("prune [switch] not " + Subject + " == " + CaseValue[I] + Loc);
+    Pending = MissIdx[I];
+  }
+  // Every test missed: take the default, or leave.
+  Nodes[Pending].Terminator = "jmp #" + DefaultTarget;
+  Terminated[Pending] = true;
+
+  // The bodies, in source order, each falling through to the next.
+  for (size_t I = 0; I < Sections.size(); ++I) {
+    unsigned Idx = newNode(Sections[I].BodyLabel, "join");
+    Cur = Idx;
+    // `break` leaves the switch, but `continue` still belongs to the enclosing
+    // loop, if there is one.
+    std::string Continue = Loops.empty() ? std::string() : Loops.back().ContinueLabel;
+    Loops.push_back({ExitLabel, Continue});
+    for (const Stmt *Child : Sections[I].Stmts) {
+      if (failed() || terminated())
+        break;
+      stmt(Child);
+    }
+    Loops.pop_back();
+    if (failed())
+      return;
+    std::string Fallthrough =
+        I + 1 < Sections.size() ? Sections[I + 1].BodyLabel : ExitLabel;
+    terminate("jmp #" + Fallthrough);
+  }
+
+  Cur = newNode(ExitLabel, "join");
 }
 
 void FunctionLowering::returnStmt(const ReturnStmt *S) {
@@ -482,6 +647,116 @@ std::string FunctionLowering::assign(const BinaryOperator *E) {
   return Value;
 }
 
+std::string FunctionLowering::synthLocal(const std::string &Ty, const char *Prefix) {
+  std::string Name = std::string(Prefix) + "_" + std::to_string(NextLabel++);
+  Locals.emplace_back(Name, Ty);
+  return Name;
+}
+
+/// Whether `E` already evaluates to 0 or 1, so comparing it against zero would
+/// only add noise. In C the comparison and logical operators have type `int`,
+/// but their value is always a truth value.
+static bool alreadyBoolean(const Expr *E) {
+  E = E->IgnoreParenImpCasts();
+  if (E->getType().getCanonicalType()->isBooleanType())
+    return true;
+  if (const auto *Bin = dyn_cast<BinaryOperator>(E))
+    return Bin->isComparisonOp() || Bin->isLogicalOp();
+  if (const auto *Un = dyn_cast<UnaryOperator>(E))
+    return Un->getOpcode() == UO_LNot;
+  return false;
+}
+
+std::string FunctionLowering::nonzero(const Expr *E, const std::string &Text) {
+  if (alreadyBoolean(E))
+    return Text;
+  QualType QT = E->getType().getCanonicalType();
+  return "(" + Text + " != " + (QT->isPointerType() ? "null" : "0") + ")";
+}
+
+/// `a && b` and `a || b`. The result travels through a synthetic local because
+/// the two arms join, and IR expressions cannot span a control-flow merge.
+std::string FunctionLowering::shortCircuit(const BinaryOperator *E) {
+  bool IsAnd = E->getOpcode() == BO_LAnd;
+  std::string Ty = typeOf(E);
+  if (failed())
+    return "0";
+
+  std::string Slot = synthLocal(Ty, IsAnd ? "and" : "or");
+  std::string Lhs = rvalue(E->getLHS());
+  if (failed())
+    return "0";
+  std::string Loc = locOf(E->getBeginLoc());
+
+  // The answer when the left operand alone decides it.
+  emit("store &" + Slot + " <- " + (IsAnd ? "0" : "1") + " : " + Ty + Loc);
+
+  std::string RhsLabel = freshLabel(IsAnd ? "and_rhs" : "or_rhs");
+  std::string SkipLabel = freshLabel(IsAnd ? "and_skip" : "or_skip");
+  std::string JoinLabel = freshLabel(IsAnd ? "and_join" : "or_join");
+  unsigned RhsIdx = newNode(RhsLabel, "prune");
+  unsigned SkipIdx = newNode(SkipLabel, "prune");
+  terminate("jmp #" + RhsLabel + ", #" + SkipLabel);
+
+  // `&&` evaluates the right operand when the left is true, `||` when false.
+  std::string Guard = nonzero(E->getLHS(), Lhs);
+  Cur = RhsIdx;
+  emit("prune [bool] " + std::string(IsAnd ? "" : "not ") + Guard + Loc);
+  std::string Rhs = rvalue(E->getRHS());
+  if (failed())
+    return "0";
+  emit("store &" + Slot + " <- " + nonzero(E->getRHS(), Rhs) + " : " + Ty + Loc);
+  terminate("jmp #" + JoinLabel);
+
+  Cur = SkipIdx;
+  emit("prune [bool] " + std::string(IsAnd ? "not " : "") + Guard + Loc);
+  terminate("jmp #" + JoinLabel);
+
+  Cur = newNode(JoinLabel, "join");
+  std::string Result = fresh();
+  emit(Result + " = load &" + Slot + " : " + Ty + Loc);
+  return Result;
+}
+
+std::string FunctionLowering::conditional(const ConditionalOperator *E) {
+  std::string Ty = typeOf(E);
+  if (failed())
+    return "0";
+  bool Void = E->getType()->isVoidType();
+
+  std::string Slot = Void ? std::string() : synthLocal(Ty, "cond");
+  std::string Cond = rvalue(E->getCond());
+  if (failed())
+    return "0";
+  std::string Loc = locOf(E->getBeginLoc());
+  std::string Guard = nonzero(E->getCond(), Cond);
+
+  std::string TrueLabel = freshLabel("cond_true");
+  std::string FalseLabel = freshLabel("cond_false");
+  std::string JoinLabel = freshLabel("cond_join");
+  unsigned TrueIdx = newNode(TrueLabel, "prune");
+  unsigned FalseIdx = newNode(FalseLabel, "prune");
+  terminate("jmp #" + TrueLabel + ", #" + FalseLabel);
+
+  for (bool Taken : {true, false}) {
+    Cur = Taken ? TrueIdx : FalseIdx;
+    emit("prune [bool] " + std::string(Taken ? "" : "not ") + Guard + Loc);
+    std::string Value = rvalue(Taken ? E->getTrueExpr() : E->getFalseExpr());
+    if (failed())
+      return "0";
+    if (!Void)
+      emit("store &" + Slot + " <- " + Value + " : " + Ty + Loc);
+    terminate("jmp #" + JoinLabel);
+  }
+
+  Cur = newNode(JoinLabel, "join");
+  if (Void)
+    return "0";
+  std::string Result = fresh();
+  emit(Result + " = load &" + Slot + " : " + Ty + Loc);
+  return Result;
+}
+
 std::string FunctionLowering::rvalue(const Expr *E) {
   if (failed() || !E)
     return "0";
@@ -550,6 +825,13 @@ std::string FunctionLowering::rvalue(const Expr *E) {
   if (const auto *Call = dyn_cast<CallExpr>(E))
     return call(Call, /*WantValue=*/true);
 
+  if (isa<BinaryConditionalOperator>(E)) {
+    fail("the GNU `?:` shorthand is not modelled");
+    return "0";
+  }
+  if (const auto *Cond = dyn_cast<ConditionalOperator>(E))
+    return conditional(Cond);
+
   if (const auto *Bin = dyn_cast<BinaryOperator>(E)) {
     if (Bin->isAssignmentOp())
       return assign(Bin);
@@ -574,8 +856,7 @@ std::string FunctionLowering::rvalue(const Expr *E) {
     case BO_GE:  Op = ">="; break;
     case BO_LAnd:
     case BO_LOr:
-      fail("`&&` and `||` need short-circuit control flow");
-      return "0";
+      return shortCircuit(Bin);
     default:
       fail(std::string("unsupported binary operator `") +
            BinaryOperator::getOpcodeStr(Bin->getOpcode()).str() + "`");

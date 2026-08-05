@@ -59,13 +59,16 @@ define sum_to(&n : i32) : i32 !11:5 {
 
   #for_exit_3 [prune]:
     prune [for] not %n0 < %n1 !13:19
-    %n5 = load &total : i32 !16:10
-    ret %n5
+    jmp #for_after_4
 
   #for_step_2:
     %n4 = load &i : i32 !13:26
     store &i <- %n4 + 1 : i32 !13:26
     jmp #for_head_0
+
+  #for_after_4 [join]:
+    %n5 = load &total : i32 !16:10
+    ret %n5
 }
 
 define norm1(&p : *Point) : i32 !19:5 {
@@ -94,6 +97,9 @@ define countdown(&n : i32) : i32 !23:5 {
 
   #while_exit_2 [prune]:
     prune [while] not %n0 > 0 !24:10
+    jmp #while_after_3
+
+  #while_after_3 [join]:
     %n2 = load &n : i32 !25:10
     ret %n2
 }

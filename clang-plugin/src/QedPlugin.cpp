@@ -147,15 +147,21 @@ private:
 
   void emitDeclaration(FunctionDecl *FD) {
     std::string RetTy = Types.lower(FD->getReturnType());
-    if (RetTy.empty())
+    if (RetTy.empty()) {
+      llvm::errs() << "qed: dropping `" << FD->getName()
+                   << "`: return type has no IR representation\n";
       return;
+    }
 
     std::string Formals;
     for (unsigned I = 0; I < FD->getNumParams(); ++I) {
       const ParmVarDecl *P = FD->getParamDecl(I);
       std::string Ty = Types.lower(P->getType());
-      if (Ty.empty())
+      if (Ty.empty()) {
+        llvm::errs() << "qed: dropping `" << FD->getName() << "`: parameter `"
+                     << P->getName() << "` has no IR representation\n";
         return;
+      }
       std::string Name = P->getName().empty() ? ("p" + std::to_string(I))
                                               : P->getName().str();
       if (I)

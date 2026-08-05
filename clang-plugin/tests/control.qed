@@ -1,0 +1,264 @@
+.language = c
+.source = "control.c"
+
+define classify(&a : i32, &b : i32) : i32 !1:5 {
+  local &r : i32;
+
+  #entry [start]:
+    var_begin &r : i32 !2:7
+    %n0 = load &a : i32 !3:11
+    jmp #sw_hit_6, #sw_miss_7
+
+  #sw_hit_6 [prune]:
+    prune [switch] %n0 == 0 !3:11
+    jmp #sw_body_1
+
+  #sw_miss_7 [prune]:
+    prune [switch] not %n0 == 0 !3:11
+    jmp #sw_hit_8, #sw_miss_9
+
+  #sw_hit_8 [prune]:
+    prune [switch] %n0 == 1 !3:11
+    jmp #sw_body_2
+
+  #sw_miss_9 [prune]:
+    prune [switch] not %n0 == 1 !3:11
+    jmp #sw_hit_10, #sw_miss_11
+
+  #sw_hit_10 [prune]:
+    prune [switch] %n0 == 2 !3:11
+    jmp #sw_body_3
+
+  #sw_miss_11 [prune]:
+    prune [switch] not %n0 == 2 !3:11
+    jmp #sw_body_4
+
+  #sw_body_1 [join]:
+    store &r <- 10 : i32 !5:7
+    jmp #sw_exit_5
+
+  #sw_body_2 [join]:
+    jmp #sw_body_3
+
+  #sw_body_3 [join]:
+    store &r <- 20 : i32 !9:7
+    jmp #sw_exit_5
+
+  #sw_body_4 [join]:
+    %n1 = load &b : i32 !12:11
+    store &r <- %n1 : i32 !12:7
+    jmp #sw_exit_5
+
+  #sw_exit_5 [join]:
+    %n2 = load &r : i32 !14:10
+    ret %n2
+}
+
+define guarded(&p : *i32, &n : i32) : i32 !17:5 {
+  local &and_0 : i32;
+
+  #entry [start]:
+    %n0 = load &p : *i32 !18:7
+    store &and_0 <- 0 : i32 !18:7
+    jmp #and_rhs_1, #and_skip_2
+
+  #and_rhs_1 [prune]:
+    prune [bool] %n0 != null !18:7
+    %n1 = load &n : i32 !18:17
+    store &and_0 <- %n1 > 0 : i32 !18:7
+    jmp #and_join_3
+
+  #and_skip_2 [prune]:
+    prune [bool] not %n0 != null !18:7
+    jmp #and_join_3
+
+  #and_join_3 [join]:
+    %n2 = load &and_0 : i32 !18:7
+    jmp #if_then_4, #if_else_5
+
+  #if_then_4 [prune]:
+    prune [if] %n2 !18:7
+    %n3 = load &p : *i32 !18:34
+    %n4 = load %n3 : i32 !18:33
+    ret %n4
+
+  #if_else_5 [prune]:
+    prune [if] not %n2 !18:7
+    jmp #if_join_6
+
+  #if_join_6 [join]:
+    ret -1
+}
+
+define either(&a : i32, &b : i32) : i32 !22:5 {
+  local &or_0 : i32;
+
+  #entry [start]:
+    %n0 = load &a : i32 !22:35
+    store &or_0 <- 1 : i32 !22:35
+    jmp #or_rhs_1, #or_skip_2
+
+  #or_rhs_1 [prune]:
+    prune [bool] not %n0 != 0 !22:35
+    %n1 = load &b : i32 !22:40
+    store &or_0 <- %n1 != 0 : i32 !22:35
+    jmp #or_join_3
+
+  #or_skip_2 [prune]:
+    prune [bool] %n0 != 0 !22:35
+    jmp #or_join_3
+
+  #or_join_3 [join]:
+    %n2 = load &or_0 : i32 !22:35
+    ret %n2
+}
+
+define pick(&a : i32) : i32 !24:5 {
+  local &cond_0 : i32;
+
+  #entry [start]:
+    %n0 = load &a : i32 !24:26
+    jmp #cond_true_1, #cond_false_2
+
+  #cond_true_1 [prune]:
+    prune [bool] %n0 > 0 !24:26
+    %n1 = load &a : i32 !24:34
+    store &cond_0 <- %n1 : i32 !24:26
+    jmp #cond_join_3
+
+  #cond_false_2 [prune]:
+    prune [bool] not %n0 > 0 !24:26
+    %n2 = load &a : i32 !24:39
+    store &cond_0 <- -%n2 : i32 !24:26
+    jmp #cond_join_3
+
+  #cond_join_3 [join]:
+    %n3 = load &cond_0 : i32 !24:26
+    ret %n3
+}
+
+define with_goto(&n : i32) : i32 !26:5 {
+  local &i : i32;
+
+  #entry [start]:
+    var_begin &i : i32 !27:7
+    store &i <- 0 : i32 !27:11
+    jmp #label_again
+
+  #label_again [join]:
+    %n0 = load &i : i32 !29:7
+    store &i <- %n0 + 1 : i32 !29:3
+    %n1 = load &i : i32 !30:7
+    %n2 = load &n : i32 !30:11
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n1 < %n2 !30:7
+    jmp #label_again
+
+  #if_else_1 [prune]:
+    prune [if] not %n1 < %n2 !30:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    %n3 = load &i : i32 !31:10
+    ret %n3
+}
+
+define skip_evens(&n : i32) : i32 !34:5 {
+  local &total : i32;
+  local &i : i32;
+
+  #entry [start]:
+    var_begin &total : i32 !35:7
+    store &total <- 0 : i32 !35:15
+    var_begin &i : i32 !36:12
+    store &i <- 0 : i32 !36:16
+    jmp #for_head_0
+
+  #for_head_0 [join]:
+    %n0 = load &i : i32 !36:19
+    %n1 = load &n : i32 !36:23
+    jmp #for_body_1, #for_exit_3
+
+  #for_body_1 [prune]:
+    prune [for] %n0 < %n1 !36:19
+    %n2 = load &i : i32 !37:9
+    jmp #if_then_5, #if_else_6
+
+  #for_exit_3 [prune]:
+    prune [for] not %n0 < %n1 !36:19
+    jmp #for_after_4
+
+  #if_then_5 [prune]:
+    prune [if] %n2 % 2 == 0 !37:9
+    jmp #for_step_2
+
+  #if_else_6 [prune]:
+    prune [if] not %n2 % 2 == 0 !37:9
+    jmp #if_join_7
+
+  #if_join_7 [join]:
+    %n3 = load &i : i32 !38:9
+    jmp #if_then_8, #if_else_9
+
+  #if_then_8 [prune]:
+    prune [if] %n3 > 100 !38:9
+    jmp #for_after_4
+
+  #if_else_9 [prune]:
+    prune [if] not %n3 > 100 !38:9
+    jmp #if_join_10
+
+  #if_join_10 [join]:
+    %n4 = load &total : i32 !39:5
+    %n5 = load &i : i32 !39:14
+    store &total <- %n4 + %n5 : i32 !39:5
+    jmp #for_step_2
+
+  #for_step_2:
+    %n6 = load &i : i32 !36:26
+    store &i <- %n6 + 1 : i32 !36:26
+    jmp #for_head_0
+
+  #for_after_4 [join]:
+    %n7 = load &total : i32 !41:10
+    ret %n7
+}
+
+define forever(&n : i32) : i32 !44:5 {
+  local &i : i32;
+
+  #entry [start]:
+    var_begin &i : i32 !45:7
+    store &i <- 0 : i32 !45:11
+    jmp #for_head_0
+
+  #for_head_0 [join]:
+    jmp #for_body_1
+
+  #for_body_1:
+    %n0 = load &i : i32 !47:9
+    %n1 = load &n : i32 !47:14
+    jmp #if_then_5, #if_else_6
+
+  #if_then_5 [prune]:
+    prune [if] %n0 >= %n1 !47:9
+    jmp #for_after_4
+
+  #if_else_6 [prune]:
+    prune [if] not %n0 >= %n1 !47:9
+    jmp #if_join_7
+
+  #if_join_7 [join]:
+    %n2 = load &i : i32 !48:5
+    store &i <- %n2 + 1 : i32 !48:5
+    jmp #for_step_2
+
+  #for_step_2:
+    jmp #for_head_0
+
+  #for_after_4 [join]:
+    %n3 = load &i : i32 !50:10
+    ret %n3
+}

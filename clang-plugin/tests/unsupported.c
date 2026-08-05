@@ -1,12 +1,16 @@
 // Constructs the lowering does not model yet. Each function should come out as
-// a bodiless `declare` with a note, never as a body with a hole in it.
+// a bodiless `declare`, never as a body with a hole in it.
 
-int short_circuit(int a, int b) { return a && b; }
+union Overlay { int i; float f; };
 
-int ternary(int a) { return a ? 1 : 0; }
+int read_union(union Overlay *u) { return u->i; }
 
-int with_switch(int a) {
-  switch (a) { case 1: return 1; default: return 0; }
-}
+int comma(int a) { return (a = a + 1, a); }
+
+int gnu_elvis(int a) { return a ?: 1; }
+
+int variadic(int n, ...);
+
+int variadic(int n, ...) { return n; }
 
 int fine(int a) { return a + 1; }
