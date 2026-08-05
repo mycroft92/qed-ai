@@ -1,0 +1,334 @@
+# QED
+
+An abstract-interpretation static analysis platform written in Rust.
+
+QED analyzes real-world programs by lowering them into a typed, language-neutral
+core IR and running a library of abstract-domain checkers over it. The design
+goal is a *platform*: adding a language means writing a frontend, adding a check
+means writing a domain — neither should require touching the other, or the
+engine in between.
+
+This document is the standing reference for what QED is and the rules that keep
+it coherent. Read it before making structural changes.
+
+---
+
+## The two levels
+
+**Level 1 — the core IR (`qed-ir`).** Typed, lvalue-preserving, language-neutral,
+and *semantically inert*. It describes what a program says, not what any
+analysis concludes. It sits deliberately above machine level: field names,
+types, method calls, and lvalues all survive, because checkers report at source
+level and because type information drives dispatch resolution.
+
+**Level 2 — the analysis framework (`qed-absint` and friends).** Abstract
+domains, transfer functions, a fixpoint engine, interprocedural summaries, and
+scheduling. Every checker is a domain plus a transfer function; everything else
+is shared.
+
+The line between them is load-bearing: **`qed-ir` must never learn what an
+analysis means.** If a type in `qed-ir` exists to make one checker's life
+easier, it belongs in that checker.
+
+---
+
+## Design rules
+
+These are the invariants. Violating one is a structural bug, not a style
+preference.
+
+1. **The IR is inert data.** No `wp`, no `sp`, no transfer semantics, no
+   solver-shaped constructs in `qed-ir`. Meaning is supplied by whoever consumes
+   it. If an IR variant's doc comment has to explain an engine's performance
+   workaround, the variant is in the wrong crate.
+2. **Loose coupling; crate boundaries are contracts.** A crate depends on the
+   crates below it and nothing else. Cross-layer shortcuts get refused in
+   review, not negotiated.
+3. **The textual IR is human-readable and human-writable.** It is the frontend
+   decoupling point *and* the primary test surface — checker tests are written
+   as IR directly, not by compiling source. Round-trip (parse → print → parse)
+   must be stable and is tested.
+4. **No SMT solver on the hot path.** Path conditions and arithmetic reasoning
+   use purpose-built domains. A solver may back an optional refinement pass;
+   it may never sit inside the fixpoint loop.
+5. **Intern everything.** `Ident`, `Pvar`, `Fieldname`, `Procname`, and `Typ`
+   are `u32` newtypes into arenas. Domains compare and hash integers, never
+   strings. This is why the heap domain will be fast enough to run.
+6. **Persistent data structures for abstract state.** Use `imbl` (HAMT-backed)
+   maps and sets inside domains. Abstract states are cloned and joined
+   constantly; `BTreeMap` clones will dominate the profile and are the standard
+   way a Rust analyzer ends up slower than an OCaml one.
+7. **Soundness is a declared, per-checker property**, recorded in the registry
+   and carried into every report. A finding must state whether it rests on a
+   sound over-approximation, a bounded-complete search, or a heuristic. Users
+   should never have to guess.
+8. **Traces are a domain concern, not a reporting afterthought.** Abstract
+   values carry provenance from the start. A report that says "null here" without
+   "assigned here → passed here → dereferenced here" is not actionable, and
+   provenance cannot be retrofitted into a domain that did not thread it.
+9. **No `dyn` on the hot path.** Transfer functions and domains monomorphize.
+   Dynamic dispatch lives at the checker-registry boundary only.
+10. **No `unsafe` outside the FFI boundary**, and none at all in `qed-ir`,
+    `qed-absint`, or `qed-checkers`.
+
+---
+
+## Repository layout
+
+Each crate depends only on those above it.
+
+| Crate | Role |
+|---|---|
+| `qed-ir` | Level 1: `Typ`, `Tenv`, `Exp`, `Instr`, `Procdesc`, `Procname`, interners |
+| `qed-textual` | Parser and printer for the textual IR; the frontend contract |
+| `qed-frontend-c` | Drives the Clang plugin, ingests textual IR, builds a `Tenv` |
+| `qed-absint` | Level 2: domain traits, combinators, CFG views, WTO fixpoint |
+| `qed-summaries` | Payload registry, summary store, incremental cache |
+| `qed-driver` | Call graph, SCC scheduling, parallel execution |
+| `qed-report` | `IssueType` registry, `IssueLog`, traces, JSON/SARIF output |
+| `qed-checkers` | One module per checker |
+| `qed-cli` | The `qed` binary |
+| `clang-plugin/` | C++ Clang plugin (see below) |
+
+---
+
+## Level 1: the core IR
+
+**Values.** Two distinct namespaces, and conflating them is the classic mistake:
+
+- `Ident` — an SSA temporary produced by the frontend. Immutable, no address.
+- `Pvar` — a program variable with a kind (`Local | Global | Formal | Captured`).
+  Has an address; appears in expressions as `Lvar`.
+
+**Expressions** are pure and side-effect free:
+
+```
+Exp ::= Var(Ident) | Const(Const) | UnOp | BinOp | Cast(Exp, Typ)
+      | Lvar(Pvar)                      -- address of a program variable
+      | Lfield(Exp, Fieldname, Typ)     -- address of a field, symbolically
+      | Lindex(Exp, Exp)                -- address of an array element
+      | Sizeof(Typ, Option<Exp>)        -- with dynamic length
+      | Closure(Procname, [Captured])
+      | Exn(Exp)
+```
+
+Field access stays symbolic (`Lfield`), never flattened into a mangled region
+name. Checkers that reason about individual fields need the field identity, and
+anything that pre-flattens the heap into a statically enumerable partition
+cannot represent recursive data structures.
+
+**Instructions:**
+
+```
+Instr ::= Load  { id: Ident, exp: Exp, typ: Typ, loc }
+        | Store { lhs: Exp, typ: Typ, rhs: Exp, loc }
+        | Prune { cond: Exp, true_branch: bool, kind: PruneKind, loc }
+        | Call  { ret: (Ident, Typ), callee: Exp, args: [(Exp, Typ)],
+                  flags: CallFlags, loc }
+        | Metadata(Metadata)
+```
+
+`callee` is an `Exp`, not a name — indirect calls, virtual dispatch, and
+closures are all the same construct.
+
+**Metadata** is not decorative; whole checker families read nothing else:
+
+```
+Metadata ::= VariableLifetimeBegins(Pvar, Typ, loc)
+           | VariableLifetimeEnds(Pvar, loc)
+           | ExitScope([Var], loc)
+           | Nullify(Pvar, loc)
+           | Abstract(loc)          -- hint: widen/abstract here
+           | CatchEntry(loc)
+```
+
+**Types and the type environment.** `Typ` covers integers (with signedness and
+width), floats, pointers, arrays (with optional static length), structs, and
+functions. `Tenv` holds struct/class declarations: fields with types and
+annotations, supertypes, and declared methods. Devirtualization, nullability,
+and any non-C language need `Tenv`; it is not optional infrastructure.
+
+**Procedures.** `Procname` is an interned, language-tagged name carrying enough
+structure for dispatch (class, signature). `Procdesc` is the CFG:
+
+- Nodes hold an instruction list, a `NodeKind`, and a source location.
+- Nodes have **both normal and exceptional successors.** Exception edges are
+  part of the graph from day one — retrofitting them means revisiting every
+  traversal.
+- Attributes: formals with types, captured variables, return type, annotations,
+  `is_defined`, visibility.
+
+**Textual IR.** Human-writable by design. Checker tests are written in it
+directly; that is the point. Round-trip stability is a test, not an aspiration.
+
+---
+
+## Level 2: the analysis framework
+
+### Domains
+
+```rust
+pub trait AbstractDomain: Clone + PartialEq + Debug + Send + Sync {
+    fn bottom() -> Self;
+    fn is_bottom(&self) -> bool;
+    fn leq(&self, rhs: &Self) -> bool;
+    fn join(&self, rhs: &Self) -> Self;
+    fn widen(prev: &Self, next: &Self, num_iters: u32) -> Self;
+}
+```
+
+Ship the combinator kit before the first real checker: `Pair`, `MapDomain` and
+`InvertedMap`, `FiniteSet` and `InvertedSet`, `Lifted` (bottom/top), `Flat`,
+`CountDomain`, `BooleanAnd`/`BooleanOr`, and a `Traced<D>` wrapper that threads
+provenance. Most checkers should be assembled from these, not written.
+
+**Domain laws are property-tested with `proptest`**: `leq` reflexive and
+transitive, `a ⊑ a ⊔ b`, `join` commutative and associative, and widening
+terminating on adversarial ascending chains. This is the main reason the trait
+formulation is worth it — write the law tests once, get them for every domain.
+
+### Transfer functions and CFG views
+
+```rust
+pub trait TransferFunctions {
+    type Domain: AbstractDomain;
+    type Cfg: ProcCfg;
+    type Data<'a>;
+
+    fn exec_instr(&self, pre: Self::Domain, data: &Self::Data<'_>,
+                  node: NodeId, idx: usize, instr: &Instr) -> Self::Domain;
+}
+```
+
+A disjunctive variant returns several successor states and is adapted into the
+main trait by a bounded `Disjuncts<D, MAX>` wrapper domain.
+
+`ProcCfg` is a trait with adapters, so one engine serves every traversal
+direction: `Forward` / `Backward` (swaps preds and succs — backward analyses
+come free), `Normal` / `Exceptional`, and `OneInstrPerNode` for checkers that
+need instruction-granular invariant maps.
+
+### The fixpoint engine
+
+Iteration order is **Bourdoncle's weak topological order** (*Efficient chaotic
+iteration strategies with widenings*, 1993), not reverse postorder. Loops become
+hierarchical components; components stabilize innermost-first; widening is
+applied **only at component heads**. RPO with "widen after N visits" is easier
+and measurably less precise on nested loops.
+
+Built in from the start, because each is painful to retrofit:
+
+- **Widening delay** — join for the first *k* iterations before widening.
+- **Narrowing** — a bounded descending phase recovers much of what widening lost.
+- **Invariant map** — `NodeId → (pre, post)`, retained for report-time queries.
+- **Per-instruction debug trace** — structured state dumps before and after
+  every instruction. This is the difference between a debuggable analyzer and an
+  oracle nobody can fix. Build it in the first week.
+
+### Summaries and checkers
+
+```rust
+pub trait Checker: 'static {
+    type Summary: Serialize + DeserializeOwned + Send + Sync + 'static;
+    const NAME: &'static str;
+    const SOUNDNESS: Soundness;
+    fn analyze(&self, proc: &Procdesc, ctx: &mut AnalysisCtx) -> Option<Self::Summary>;
+}
+```
+
+Summaries are stored as `Arc<dyn Any + Send + Sync>` keyed by `(ProcId, TypeId)`
+behind a typed façade — no checker ever handles `Any`. They serialize for the
+incremental cache but stay in memory as `Arc` within a run.
+
+### Scheduling and recursion
+
+Recursion policy is decided up front, not discovered:
+
+1. Build the call graph; compute the SCC condensation (Tarjan).
+2. Process SCCs in reverse topological order — callees first.
+3. Singleton SCC: analyze once.
+4. Non-trivial SCC (mutual recursion): iterate members to a fixpoint over the
+   *summary* domain, with widening. Checkers whose summary is not a domain opt
+   out and treat recursive calls as unknown.
+
+Parallelism is `rayon` over independent SCCs at the same condensation level,
+with the summary store behind sharded locks. Real threads, shared memory, no
+process forking and no serialization cost inside a run.
+
+### Reporting
+
+`IssueType` registry (id, severity, category, docs, default-on), `IssueLog` with
+deduplication and source anchoring, config-driven filters and suppressions, and
+output as both JSON and **SARIF** — SARIF from day one, for CI and IDE
+integration.
+
+### Incremental analysis
+
+Designed in, not bolted on: content-hash each `Procdesc` at IR level, record
+which callee summaries each analysis read, invalidate transitively. Backing
+store is `redb` or SQLite.
+
+---
+
+## The Clang frontend
+
+C and C++ enter through a **Clang plugin written in C++** (`clang-plugin/`),
+which walks the real Clang AST and emits textual IR. Rust drives the plugin as a
+subprocess and parses its output.
+
+Going through the AST rather than LLVM IR is deliberate: LLVM IR has already
+discarded the field names, types, lvalues, and source structure that checkers
+report on, and optimization artifacts actively corrupt the semantics an analyzer
+sees. libclang is not sufficient either — it exposes a lossy view of the AST,
+and full C++ support requires the real `clang::Stmt`/`clang::Decl` hierarchy.
+
+**Boundary rule: the plugin emits text and nothing else.** No analysis, no
+lowering decisions that need program-wide knowledge, no cleverness. If C++ is
+doing something a Rust crate could do, move it.
+
+---
+
+## Conventions
+
+- **Errors**: `thiserror` in libraries, `anyhow` in binaries. No `unwrap` outside
+  tests and provably-infallible interner lookups.
+- **Collections**: `imbl` inside abstract domains; `SmallVec` for disjunct sets
+  and instruction lists; `indexmap` where insertion order is observable.
+- **IDs**: newtype wrappers over `u32`, never bare integers or strings.
+- **Naming**: mirror the vocabulary of the abstract interpretation literature —
+  `join`, `widen`, `leq`, `bottom`, `pre`, `post`, `fixpoint`. Do not invent
+  synonyms.
+
+## Testing
+
+- **Golden files** for the frontend: `.c` → textual IR, checked in and diffed.
+- **Round-trip** tests for `qed-textual`: parse → print → parse is stable.
+- **Domain laws** via `proptest`, applied uniformly to every domain.
+- **Checker tests written directly in textual IR** — small, precise, and
+  independent of frontend churn. Compiling C to test a domain is an integration
+  test, not a unit test.
+
+---
+
+## Build order
+
+The sequence matters; each step exercises the previous one's weak points.
+
+1. `qed-ir` + `qed-textual` — types, interners, textual round-trip. No analysis.
+2. `qed-frontend-c` + the Clang plugin — a C subset first; no varargs, no
+   bitfields, no C++.
+3. `qed-absint` core — domain traits, combinator kit, proptest laws, WTO
+   fixpoint. Validated with constant propagation, then intervals. Toy checkers,
+   real framework.
+4. **Liveness / dead store** — the first real checker, chosen deliberately: a
+   trivial domain that forces the `Backward` CFG view and correct scope and
+   `Metadata` handling.
+5. `qed-summaries` + `qed-driver` — make something trivially interprocedural
+   work before interprocedural precision matters.
+6. `qed-report` — issues, traces, SARIF.
+7. **The heap domain** — abstract addresses, edges labeled
+   `Field | Index | Deref`, per-address attributes (`Invalid(reason)`,
+   `Allocated`, `Uninitialized`, `MustBeValid`), and value history. Then
+   null-dereference, then use-after-free, then leaks, in that order.
+8. **Path conditions** — a purpose-built arithmetic domain. Still no SMT.
+9. **Incremental analysis** — once everything above is stable.
