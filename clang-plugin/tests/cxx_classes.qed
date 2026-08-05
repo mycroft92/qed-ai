@@ -1,0 +1,81 @@
+.language = cpp
+.source = "cxx_classes.cpp"
+
+type Shape {
+  tag : i32;
+  method Shape::area<_ZN5Shape4areaEv>;
+  method Shape::doubled<_ZN5Shape7doubledEv>;
+}
+
+type Square : Shape {
+  side : i32;
+  method Square::area<_ZN6Square4areaEv>;
+}
+
+define Shape::area<_ZN5Shape4areaEv>(&this : *Shape) : i32 !3:15 {
+  #entry [start]:
+    ret 0
+}
+
+define Shape::doubled<_ZN5Shape7doubledEv>(&this : *Shape) : i32 !4:7 {
+  #entry [start]:
+    %n0 = load &this : *Shape !4:26
+    %n1 = call [virtual] Shape::area<_ZN5Shape4areaEv>(%n0 : *Shape) : i32 !4:26
+    ret %n1 * 2
+}
+
+define Square::area<_ZN6Square4areaEv>(&this : *Square) : i32 !9:7 {
+  #entry [start]:
+    %n0 = load &this : *Square !9:23
+    %n1 = load %n0.Square.side : i32 !9:23
+    %n2 = load &this : *Square !9:30
+    %n3 = load %n2.Square.side : i32 !9:30
+    ret %n1 * %n3
+}
+
+define total<_Z5totalP5Shape>(&s : *Shape) : i32 !12:5 {
+  #entry [start]:
+    %n0 = load &s : *Shape !12:30
+    %n1 = call [virtual] Shape::area<_ZN5Shape4areaEv>(%n0 : *Shape) : i32 !12:30
+    %n2 = load &s : *Shape !12:42
+    %n3 = call Shape::doubled<_ZN5Shape7doubledEv>(%n2 : *Shape) : i32 !12:42
+    ret %n1 + %n3
+}
+
+define bump<_Z4bumpRi>(&r : *i32) : i32 !14:5 {
+  #entry [start]:
+    %n0 = load &r : *i32 !14:20
+    %n1 = load &r : *i32 !14:24
+    %n2 = load %n1 : i32 !14:24
+    store %n0 <- %n2 + 1 : i32 !14:20
+    %n3 = load &r : *i32 !14:38
+    %n4 = load %n3 : i32 !14:38
+    ret %n4
+}
+
+define use_ref<_Z7use_refi>(&n : i32) : i32 !16:5 {
+  local &alias : *i32;
+
+  #entry [start]:
+    var_begin &alias : *i32 !17:8
+    store &alias <- &n : *i32 !17:16
+    %n0 = load &alias : *i32 !18:3
+    %n1 = load &alias : *i32 !18:11
+    %n2 = load %n1 : i32 !18:11
+    store %n0 <- %n2 + 5 : i32 !18:3
+    %n3 = call bump<_Z4bumpRi>(&n : *i32) : i32 !19:10
+    ret %n3
+}
+
+define overload<_Z8overloadi>(&a : i32) : i32 !22:5 {
+  #entry [start]:
+    %n0 = load &a : i32 !22:30
+    ret %n0
+}
+
+define overload<_Z8overloadii>(&a : i32, &b : i32) : i32 !23:5 {
+  #entry [start]:
+    %n0 = load &a : i32 !23:37
+    %n1 = load &b : i32 !23:41
+    ret %n0 + %n1
+}

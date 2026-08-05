@@ -68,7 +68,8 @@ are single-assignment by construction.
 | assignment, compound assignment, `++`/`--` | `,`, statement expressions |
 | arithmetic, comparison, bitwise, casts, `sizeof` | |
 | calls, indirect calls, function pointers | variadics |
-| structs, fields, arrays, pointers, globals, enums | unions, bitfields, C++ classes |
+| structs, fields, arrays, pointers, globals, enums | unions, bitfields |
+| C++ classes, base classes, methods, virtual dispatch, references, overloads | constructors, destructors, `new`/`delete`, templates, lambdas, exceptions |
 
 Two invariants in the control-flow lowering are easy to get wrong and worth
 stating, because both produce IR that validates cleanly while asserting
@@ -81,6 +82,24 @@ something false:
 - **A `switch` case needs a `hit` node separate from its `body` node.** The
   body is also the fallthrough target of the previous case, where the case's
   equality does *not* hold, so the prune cannot live in the body.
+
+## C++
+
+A method's receiver is an ordinary formal named `this`, so nothing downstream
+of the walker has to know it is looking at a method. Procedure names carry the
+Itanium mangling — `Shape::area<_ZN5Shape4areaEv>` — because overloading means
+a class and a name are not enough to identify a procedure. A virtual call is
+flagged `[virtual]`; a qualified one (`b->Base::f()`) is not, since it names
+its target statically.
+
+References lower to pointers, which costs one extra `load` at each use: the
+variable holds an address, so its lvalue is one dereference further in than its
+own slot. The IR has no separate reference form, and inventing one would buy
+nothing that an attribute on the value cannot express later.
+
+Template *bodies* are not lowered, but each instantiation's signature is
+emitted as a `declare`, so a call site names something the module declares
+rather than an unknown.
 
 Lowering is **all-or-nothing per procedure**. On meeting anything unmodelled,
 the walker abandons the body and the emitter writes a `declare` instead of a

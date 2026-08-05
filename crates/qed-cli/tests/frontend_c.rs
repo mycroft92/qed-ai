@@ -63,16 +63,20 @@ fn c_fixtures_lower_to_the_expected_ir() {
     let mut fixtures: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|ext| ext == "c"))
+        .filter(|path| path.extension().is_some_and(|ext| ext == "c" || ext == "cpp"))
         .collect();
     fixtures.sort();
-    assert!(!fixtures.is_empty(), "no .c fixtures in {}", dir.display());
+    assert!(!fixtures.is_empty(), "no fixtures in {}", dir.display());
 
     let mut mismatches = Vec::new();
 
     for fixture in fixtures {
         let name = fixture.file_name().unwrap().to_string_lossy().to_string();
-        let output = Command::new(&clang)
+        let mut command = Command::new(&clang);
+        if fixture.extension().is_some_and(|ext| ext == "cpp") {
+            command.args(["-x", "c++", "-std=c++17"]);
+        }
+        let output = command
             .arg(format!("-fplugin={}", plugin.display()))
             .args(["-Xclang", "-plugin-arg-qed-emit-ir", "-Xclang", "out=-"])
             .arg("-fsyntax-only")

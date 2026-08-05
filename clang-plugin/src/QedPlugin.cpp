@@ -19,6 +19,8 @@
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Decl.h"
+#include "clang/AST/DeclCXX.h"
+#include "clang/AST/DeclTemplate.h"
 #include "clang/Frontend/CompilerInstance.h"
 #include "clang/Frontend/FrontendPluginRegistry.h"
 #include "llvm/Support/FileSystem.h"
@@ -79,6 +81,11 @@ public:
         emitGlobal(VD);
       else if (auto *FD = dyn_cast<FunctionDecl>(D))
         emitFunction(FD);
+      else if (auto *FTD = dyn_cast<FunctionTemplateDecl>(D))
+        // Bodies of instantiations are not modelled, but their signatures are
+        // worth emitting so call sites name something the module declares.
+        for (FunctionDecl *Spec : FTD->specializations())
+          emitDeclaration(Spec);
     }
   }
 
@@ -112,7 +119,36 @@ private:
       }
       Body += "  " + Field->getName().str() + " : " + Ty + ";\n";
     }
-    Out << "\ntype " << Name << " {\n" << Body << "}\n";
+
+    std::string Supers;
+    std::vector<const CXXMethodDecl *> Methods;
+    if (const auto *CXX = dyn_cast<CXXRecordDecl>(RD)) {
+      for (const CXXBaseSpecifier &Base : CXX->bases()) {
+        const auto *BaseDecl = Base.getType()->getAsCXXRecordDecl();
+        std::string BaseName = BaseDecl ? Types.recordName(BaseDecl) : "";
+        if (BaseName.empty()) {
+          llvm::errs() << "qed: skipping type `" << Name
+                       << "`: unnameable base class\n";
+          return;
+        }
+        Supers += (Supers.empty() ? " : " : ", ") + BaseName;
+      }
+      for (const CXXMethodDecl *M : CXX->methods()) {
+        if (isa<CXXConstructorDecl>(M) || isa<CXXDestructorDecl>(M) ||
+            M->isStatic() || M->isImplicit())
+          continue;
+        Methods.push_back(M);
+        Body += "  method " + Types.procName(M) + ";\n";
+      }
+    }
+
+    Out << "\ntype " << Name << Supers << " {\n" << Body << "}\n";
+
+    // Methods defined inside the class body are children of the record, not of
+    // the translation unit, so they are emitted here.
+    for (const CXXMethodDecl *M : Methods)
+      if (M->isThisDeclarationADefinition() && M->hasBody())
+        emitFunction(const_cast<CXXMethodDecl *>(M));
   }
 
   void emitGlobal(VarDecl *VD) {
@@ -154,6 +190,15 @@ private:
     }
 
     std::string Formals;
+    if (const auto *Method = dyn_cast<CXXMethodDecl>(FD)) {
+      if (Method->isStatic())
+        return;
+      std::string ThisTy = Types.lower(Method->getThisType());
+      if (ThisTy.empty())
+        return;
+      Formals = "&this : " + ThisTy;
+    }
+
     for (unsigned I = 0; I < FD->getNumParams(); ++I) {
       const ParmVarDecl *P = FD->getParamDecl(I);
       std::string Ty = Types.lower(P->getType());
@@ -164,15 +209,16 @@ private:
       }
       std::string Name = P->getName().empty() ? ("p" + std::to_string(I))
                                               : P->getName().str();
-      if (I)
+      if (!Formals.empty())
         Formals += ", ";
       Formals += "&" + Name + " : " + Ty;
     }
 
-    if (!Declared.insert(FD->getNameAsString()).second)
+    std::string Name = Types.procName(FD);
+    if (!Declared.insert(Name).second)
       return;
-    Out << "\ndeclare " << FD->getNameAsString() << "(" << Formals << ") : "
-        << RetTy << locOf(FD->getLocation()) << "\n";
+    Out << "\ndeclare " << Name << "(" << Formals << ") : " << RetTy
+        << locOf(FD->getLocation()) << "\n";
   }
 
   ASTContext &Ctx;

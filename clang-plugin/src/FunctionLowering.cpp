@@ -4,6 +4,8 @@
 
 #include "clang/AST/ASTContext.h"
 #include "clang/AST/Expr.h"
+#include "clang/AST/ExprCXX.h"
+#include "clang/AST/DeclCXX.h"
 #include "clang/AST/OperationKinds.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/SmallString.h"
@@ -153,7 +155,7 @@ void FunctionLowering::declStmt(const DeclStmt *S) {
     emit("var_begin &" + Name + " : " + Ty + locOf(VD->getLocation()));
 
     if (const Expr *Init = VD->getInit()) {
-      std::string Value = rvalue(Init);
+      std::string Value = valueFor(Init, VD->getType());
       if (failed())
         return;
       emit("store &" + Name + " <- " + Value + " : " + Ty + locOf(Init->getBeginLoc()));
@@ -529,9 +531,21 @@ std::string FunctionLowering::lvalue(const Expr *E) {
       fail("reference to a non-variable declaration in an lvalue");
       return "0";
     }
-    if (VD->hasGlobalStorage())
-      return "@" + VD->getName().str();
-    return "&" + varName(VD);
+    std::string Slot = VD->hasGlobalStorage() ? "@" + VD->getName().str()
+                                              : "&" + varName(VD);
+    if (!VD->getType()->isReferenceType())
+      return Slot;
+
+    // A reference variable *holds* an address, so its lvalue is what it points
+    // at, one dereference further in than the variable's own slot.
+    std::string Ty = Types.lower(VD->getType());
+    if (Ty.empty()) {
+      fail("unsupported reference type: " + VD->getType().getAsString());
+      return "0";
+    }
+    std::string Result = fresh();
+    emit(Result + " = load " + Slot + " : " + Ty + locOf(E->getBeginLoc()));
+    return Result;
   }
 
   if (const auto *Member = dyn_cast<MemberExpr>(E)) {
@@ -564,13 +578,44 @@ std::string FunctionLowering::lvalue(const Expr *E) {
   return "0";
 }
 
+std::string FunctionLowering::valueFor(const Expr *E, QualType Target) {
+  return Target->isReferenceType() ? lvalue(E) : rvalue(E);
+}
+
 std::string FunctionLowering::call(const CallExpr *E, bool WantValue) {
   const FunctionDecl *Callee = E->getDirectCallee();
 
   std::string CalleeText;
   bool Indirect = false;
-  if (Callee) {
-    CalleeText = Callee->getNameAsString();
+  bool Virtual = false;
+  std::string Args;
+
+  // A method call passes the receiver as an explicit first argument, so the
+  // IR has one call form rather than two.
+  if (const auto *Member = dyn_cast<CXXMemberCallExpr>(E)) {
+    const auto *ME = dyn_cast<MemberExpr>(Member->getCallee()->IgnoreParens());
+    const auto *Method = dyn_cast_or_null<CXXMethodDecl>(Member->getMethodDecl());
+    if (!ME || !Method) {
+      fail("unsupported method call");
+      return "0";
+    }
+    if (Method->isStatic()) {
+      fail("static member calls are not modelled");
+      return "0";
+    }
+    std::string Receiver =
+        ME->isArrow() ? rvalue(ME->getBase()) : lvalue(ME->getBase());
+    std::string ReceiverTy = Types.lower(Method->getThisType());
+    if (failed() || ReceiverTy.empty()) {
+      fail("unsupported receiver type in a method call");
+      return "0";
+    }
+    Args = Receiver + " : " + ReceiverTy;
+    // A qualified call (`b->Base::f()`) names its target statically.
+    Virtual = Method->isVirtual() && !ME->hasQualifier();
+    CalleeText = Types.procName(Method);
+  } else if (Callee) {
+    CalleeText = Types.procName(Callee);
   } else {
     CalleeText = rvalue(E->getCallee());
     Indirect = true;
@@ -578,14 +623,18 @@ std::string FunctionLowering::call(const CallExpr *E, bool WantValue) {
   if (failed())
     return "0";
 
-  std::string Args;
   for (unsigned I = 0; I < E->getNumArgs(); ++I) {
     const Expr *Arg = E->getArg(I);
-    std::string Value = rvalue(Arg);
-    std::string Ty = typeOf(Arg);
+    QualType Target = Callee && I < Callee->getNumParams()
+                          ? Callee->getParamDecl(I)->getType()
+                          : Arg->getType();
+    std::string Value = valueFor(Arg, Target);
+    std::string Ty = Types.lower(Target);
+    if (Ty.empty())
+      fail("unsupported argument type: " + Target.getAsString());
     if (failed())
       return "0";
-    if (I)
+    if (!Args.empty())
       Args += ", ";
     Args += Value + " : " + Ty;
   }
@@ -594,7 +643,11 @@ std::string FunctionLowering::call(const CallExpr *E, bool WantValue) {
   if (failed())
     return "0";
 
-  std::string Flags = Indirect ? "[indirect] " : "";
+  std::string Flags;
+  if (Virtual)
+    Flags = "[virtual] ";
+  else if (Indirect)
+    Flags = "[indirect] ";
   std::string Loc = locOf(E->getBeginLoc());
 
   if (!WantValue || E->getType()->isVoidType()) {
@@ -927,8 +980,19 @@ std::string FunctionLowering::rvalue(const Expr *E) {
     return "sizeof(" + Ty + ")";
   }
 
-  if (isa<GNUNullExpr>(E))
+  if (isa<GNUNullExpr>(E) || isa<CXXNullPtrLiteralExpr>(E))
     return "null";
+  if (const auto *Lit = dyn_cast<CXXBoolLiteralExpr>(E))
+    return Lit->getValue() ? "1" : "0";
+
+  if (isa<CXXThisExpr>(E)) {
+    std::string Ty = typeOf(E);
+    if (failed())
+      return "0";
+    std::string Result = fresh();
+    emit(Result + " = load &this : " + Ty + locOf(E->getBeginLoc()));
+    return Result;
+  }
 
   fail(std::string("unsupported expression: ") + E->getStmtClassName());
   return "0";
@@ -946,6 +1010,15 @@ std::string FunctionLowering::lower(const FunctionDecl *FD) {
   NameUses.clear();
   Loops.clear();
 
+  if (isa<CXXConstructorDecl>(FD) || isa<CXXDestructorDecl>(FD)) {
+    fail("constructors and destructors are not modelled");
+    return {};
+  }
+  if (FD->isTemplateInstantiation() || FD->getDescribedFunctionTemplate()) {
+    fail("templates are not modelled");
+    return {};
+  }
+
   std::string RetTy = Types.lower(FD->getReturnType());
   if (RetTy.empty()) {
     fail("unsupported return type: " + FD->getReturnType().getAsString());
@@ -953,6 +1026,22 @@ std::string FunctionLowering::lower(const FunctionDecl *FD) {
   }
 
   std::string Formals;
+  // A method's receiver is an ordinary formal named `this`, so the rest of the
+  // lowering never has to know it is looking at a method.
+  if (const auto *Method = dyn_cast<CXXMethodDecl>(FD)) {
+    if (Method->isStatic()) {
+      fail("static member functions are not modelled");
+      return {};
+    }
+    std::string ThisTy = Types.lower(Method->getThisType());
+    if (ThisTy.empty()) {
+      fail("unsupported receiver type");
+      return {};
+    }
+    Formals = "&this : " + ThisTy;
+    NameUses["this"] = 1; // so a parameter named `this` cannot collide
+  }
+
   for (unsigned I = 0; I < FD->getNumParams(); ++I) {
     const ParmVarDecl *P = FD->getParamDecl(I);
     std::string Ty = Types.lower(P->getType());
@@ -961,7 +1050,7 @@ std::string FunctionLowering::lower(const FunctionDecl *FD) {
       return {};
     }
     std::string Name = varName(P);
-    if (I)
+    if (!Formals.empty())
       Formals += ", ";
     Formals += "&" + Name + " : " + Ty;
   }
@@ -980,7 +1069,7 @@ std::string FunctionLowering::lower(const FunctionDecl *FD) {
     terminate(FD->getReturnType()->isVoidType() ? "ret" : "unreachable");
 
   std::ostringstream Out;
-  Out << "define " << FD->getNameAsString() << "(" << Formals << ") : " << RetTy
+  Out << "define " << Types.procName(FD) << "(" << Formals << ") : " << RetTy
       << locOf(FD->getLocation()) << " {\n";
   for (const auto &Local : Locals)
     Out << "  local &" << Local.first << " : " << Local.second << ";\n";

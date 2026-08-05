@@ -91,6 +91,9 @@ private:
   std::string nonzero(const clang::Expr *E, const std::string &Text);
   /// The node label a `goto` target is known by.
   std::string labelNode(const clang::LabelDecl *LD);
+  /// The value bound to something of type `Target`. Binding a reference takes
+  /// the initializer's *address*, not its value.
+  std::string valueFor(const clang::Expr *E, clang::QualType Target);
 
   clang::ASTContext &Ctx;
   TypeLowering &Types;

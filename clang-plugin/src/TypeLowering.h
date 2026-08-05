@@ -4,8 +4,10 @@
 #define QED_TYPELOWERING_H
 
 #include "clang/AST/ASTContext.h"
+#include "clang/AST/Mangle.h"
 #include "clang/AST/Type.h"
 
+#include <memory>
 #include <string>
 
 namespace qed {
@@ -25,8 +27,17 @@ public:
   /// get a stable synthetic name derived from their location.
   std::string recordName(const clang::RecordDecl *RD);
 
+  /// The IR procedure name for `FD`: `name` in C, `Class::name<mangled>` in
+  /// C++. The mangling is what distinguishes overloads, so identity has to
+  /// include it wherever the language allows two procedures to share a name.
+  std::string procName(const clang::FunctionDecl *FD);
+
+  /// The record a method belongs to, or an empty string for a free function.
+  std::string methodClass(const clang::FunctionDecl *FD);
+
 private:
   clang::ASTContext &Ctx;
+  std::unique_ptr<clang::MangleContext> Mangler;
 };
 
 } // namespace qed

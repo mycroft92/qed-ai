@@ -1,0 +1,25 @@
+.language = cpp
+.source = "cxx_unsupported.cpp"
+
+type Owner {
+  p : *i32;
+}
+
+declare allocate<_Z8allocatev>() : i32 !9:5
+
+declare identity<_Z8identityIiET_S0_>(&x : i32) : i32 !11:25
+
+declare lambda<_Z6lambdai>(&a : i32) : i32 !15:5
+
+define use_template<_Z12use_templatei>(&a : i32) : i32 !13:5 {
+  #entry [start]:
+    %n0 = load &a : i32 !13:43
+    %n1 = call identity<_Z8identityIiET_S0_>(%n0 : i32) : i32 !13:34
+    ret %n1
+}
+
+define fine<_Z4finei>(&a : i32) : i32 !17:5 {
+  #entry [start]:
+    %n0 = load &a : i32 !17:26
+    ret %n0 + 1
+}

@@ -3,6 +3,8 @@
 #include "TypeLowering.h"
 
 #include "clang/AST/Decl.h"
+#include "clang/AST/DeclCXX.h"
+#include "clang/AST/Mangle.h"
 #include "clang/Basic/SourceManager.h"
 
 #include <string>
@@ -30,6 +32,31 @@ std::string TypeLowering::recordName(const RecordDecl *RD) {
     Name += (isalnum(static_cast<unsigned char>(*P)) ? *P : '_');
   Name += "_" + std::to_string(Loc.getLine());
   return Name;
+}
+
+std::string TypeLowering::methodClass(const FunctionDecl *FD) {
+  const auto *Method = dyn_cast<CXXMethodDecl>(FD);
+  return Method ? recordName(Method->getParent()) : std::string();
+}
+
+std::string TypeLowering::procName(const FunctionDecl *FD) {
+  std::string Name = FD->getNameAsString();
+  if (!Ctx.getLangOpts().CPlusPlus)
+    return Name;
+
+  std::string Class = methodClass(FD);
+  std::string Qualified = Class.empty() ? Name : Class + "::" + Name;
+
+  if (!Mangler)
+    Mangler.reset(ItaniumMangleContext::create(Ctx, Ctx.getDiagnostics()));
+  if (!Mangler->shouldMangleDeclName(FD))
+    return Qualified; // `extern "C"`, `main`, and friends cannot be overloaded
+
+  std::string Mangled;
+  llvm::raw_string_ostream OS(Mangled);
+  Mangler->mangleName(GlobalDecl(FD), OS);
+  OS.flush();
+  return Qualified + "<" + Mangled + ">";
 }
 
 std::string TypeLowering::lower(QualType QT) {
@@ -60,7 +87,11 @@ std::string TypeLowering::lower(QualType QT) {
     return {};
   }
 
-  if (QT->isFunctionPointerType() || QT->isPointerType()) {
+  // A C++ reference is a pointer that the source promised not to be null.
+  // The IR has no separate form for it, and inventing one would buy nothing
+  // that an attribute on the value cannot express later.
+  if (QT->isFunctionPointerType() || QT->isPointerType() ||
+      QT->isReferenceType()) {
     std::string Pointee = lower(QT->getPointeeType());
     return Pointee.empty() ? std::string() : "*" + Pointee;
   }
