@@ -1,0 +1,6 @@
+define f() : i32 {
+  #e [start]:
+    %n0 = load &nowhere : i32 !3:5
+    %n1 = load @absent : i32 !4:5
+    ret %n0 + %n1
+}

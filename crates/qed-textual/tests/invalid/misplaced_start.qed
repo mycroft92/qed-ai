@@ -1,0 +1,7 @@
+define f() : i32 {
+  #e:
+    jmp #other
+
+  #other [start] !5:3:
+    ret 0
+}

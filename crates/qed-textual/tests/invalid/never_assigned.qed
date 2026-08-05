@@ -1,0 +1,4 @@
+define f() : i32 {
+  #e [start] !3:5:
+    ret %n7
+}

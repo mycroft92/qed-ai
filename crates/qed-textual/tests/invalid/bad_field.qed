@@ -1,0 +1,13 @@
+.language = cpp
+
+type Point {
+  x : i32;
+}
+
+define f(&p : *Point) : i32 {
+  #e [start]:
+    %n0 = load &p : *Point
+    %n1 = load %n0.Point.z : i32 !9:5
+    %n2 = load %n0.Missing.x : i32 !10:5
+    ret %n1 + %n2
+}

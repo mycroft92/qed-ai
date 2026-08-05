@@ -1,0 +1,7 @@
+define f() : i32 {
+  #e [start]:
+    ret 0
+
+  #orphan !5:3:
+    ret 1
+}

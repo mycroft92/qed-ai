@@ -1,0 +1,2 @@
+error: 9:5: f: type `Point` has no field `z`
+warning: 10:5: f: type `Missing` is not declared in this module

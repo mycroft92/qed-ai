@@ -1,0 +1,8 @@
+define f(&a : i32) : i32 {
+  #e [start]:
+    %n0 = load &a : i32
+    jmp #body(%n0, %n0)
+
+  #body(%i : i32) [join]:
+    ret %i
+}

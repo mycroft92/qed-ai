@@ -1,0 +1,6 @@
+define f(&a : i32) : i32 {
+  #e [start]:
+    %n0 = load &a : i32 !3:5
+    %n0 = load &a : i32 !4:5
+    ret %n0
+}

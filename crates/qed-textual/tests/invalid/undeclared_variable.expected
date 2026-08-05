@@ -1,0 +1,2 @@
+error: 3:5: f: `&nowhere` is used but not declared as a local, formal, or capture
+warning: 4:5: f: global `@absent` is used but not declared in this module

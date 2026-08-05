@@ -30,6 +30,7 @@ pub mod module;
 pub mod name;
 pub mod tenv;
 pub mod typ;
+pub mod validate;
 
 pub use cfg::{JumpTarget, Node, NodeId, NodeKind, ProcAttributes, Procdesc, Terminator};
 pub use exp::{BinOp, Const, Exp, FloatBits, UnOp};
@@ -40,3 +41,4 @@ pub use module::{Global, Module};
 pub use name::{Annotation, Fieldname, Ident, Language, Procname, Pvar, PvarKind, TypeName};
 pub use tenv::{FieldDecl, StructDecl, Tenv};
 pub use typ::{FloatTy, IntTy, Ty, TyKind};
+pub use validate::{Diagnostic, Severity, validate};

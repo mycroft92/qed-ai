@@ -1,0 +1,2 @@
+error: 2:3: takes_nothing: `#e` returns a value from a `void` procedure
+error: 7:3: gives_nothing: `#e` returns no value, but the procedure returns `i32`

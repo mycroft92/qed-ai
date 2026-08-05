@@ -1,0 +1,4 @@
+define f() : i32 {
+  #e(%i : i32) [start] !2:3:
+    ret %i
+}

@@ -1,0 +1,9 @@
+define takes_nothing() : void {
+  #e [start] !2:3:
+    ret 1
+}
+
+define gives_nothing() : i32 {
+  #e [start] !7:3:
+    ret
+}
