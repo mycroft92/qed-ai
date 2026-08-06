@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/qed-ir", "crates/qed-textual", "crates/qed-cli"]
+members = ["crates/qed-ir", "crates/qed-textual", "crates/qed-cli", "crates/qed-absint"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,5 +12,9 @@ repository = "https://github.com/mycroft92/qed-ai"
 qed-ir = { path = "crates/qed-ir" }
 qed-textual = { path = "crates/qed-textual" }
 
+qed-absint = { path = "crates/qed-absint" }
+
+imbl = "7"
 indexmap = "2"
+proptest = "1"
 thiserror = "2"

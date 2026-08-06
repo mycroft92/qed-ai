@@ -11,6 +11,12 @@ engine in between.
 This document is the standing reference for what QED is and the rules that keep
 it coherent. Read it before making structural changes.
 
+Two companion documents go deeper: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+on how the pieces interlock and what crosses each boundary, and
+[`docs/LATTICES.md`](docs/LATTICES.md) on how a lattice domain is set up over a
+program — concretization, may versus must, widening, and the weak topological
+order.
+
 ---
 
 ## The two levels
@@ -324,7 +330,7 @@ The sequence matters; each step exercises the previous one's weak points.
    `new`/`delete` — is the outstanding piece and wants the heap domain first.*
 3. `qed-absint` core — domain traits, combinator kit, proptest laws, WTO
    fixpoint. Validated with constant propagation, then intervals. Toy checkers,
-   real framework.
+   real framework. *Done.* See `docs/LATTICES.md`.
 4. **Liveness / dead store** — the first real checker, chosen deliberately: a
    trivial domain that forces the `Backward` CFG view and correct scope and
    `Metadata` handling.

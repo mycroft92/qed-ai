@@ -1,0 +1,442 @@
+//! A scalar environment, generic over the abstract value it stores.
+//!
+//! Constant propagation and interval analysis differ only in what a single
+//! variable's abstract value *is*. Everything else — which places are worth
+//! tracking, how a `load` and a `store` move values around, how a `prune`
+//! refines them — is shared, so it is written once here and instantiated twice.
+//!
+//! # Why an inverted map
+//!
+//! The environment is an [`InvertedMap`], where a **missing key means top**.
+//! That is the correct reading for "what we know about each place": joining
+//! `{x ↦ 1}` with `{}` must give `{}`, because the second branch says nothing
+//! about `x` and so `x` is unknown afterwards. A plain
+//! [`MapDomain`](crate::combinators::MapDomain) — missing means bottom — would
+//! produce `{x ↦ 1}` and claim a fact that holds on only one path.
+//!
+//! # Why the escape pre-pass matters
+//!
+//! Places whose address is ever taken are simply not tracked. That is not an
+//! optimization; it is what makes the rest sound with no alias analysis at all.
+//! If `Lvar(p)` never appears as a *value*, no computed address can point at
+//! `p`, so a store through an unknown pointer cannot touch it — and the
+//! transfer function does not have to invalidate anything on such a store, or
+//! on a call.
+
+use crate::cfg::ProcCfg;
+use crate::combinators::{InvertedMap, InvertedSet, Lifted, Pair};
+use crate::domain::{AbstractDomain, HasTop};
+use crate::transfer::TransferFunctions;
+use qed_ir::{
+    BinOp, Const, Exp, Ident, Instr, Metadata, NodeId, Procdesc, Pvar, Terminator, Ty, TyKind,
+    UnOp,
+};
+use std::collections::HashSet;
+use std::marker::PhantomData;
+
+/// Something a scalar value can live in.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Place {
+    /// An SSA temporary.
+    Temp(Ident),
+    /// A program variable, addressed by name.
+    Var(Pvar),
+}
+
+/// The abstract value a [`ScalarAnalysis`] stores per place.
+pub trait ScalarValue: AbstractDomain + HasTop {
+    /// The value of an integer literal.
+    fn constant(value: i128) -> Self;
+
+    /// The literal this denotes, when it denotes exactly one.
+    fn as_constant(&self) -> Option<i128>;
+
+    /// Whether this value could be `wanted`.
+    fn may_be(&self, wanted: i128) -> bool;
+
+    /// Whether this value could be anything other than zero. Used to decide
+    /// whether a bare expression used as a condition settles a branch.
+    fn may_be_nonzero(&self) -> bool {
+        self.as_constant() != Some(0)
+    }
+
+    fn binop(op: BinOp, lhs: &Self, rhs: &Self) -> Self;
+
+    fn unop(op: UnOp, operand: &Self) -> Self;
+
+    /// Refine `value` given that `value op bound` holds.
+    ///
+    /// Returning `value` unchanged is always sound — it only forgoes the
+    /// precision a branch condition would have bought. Returning `bottom` says
+    /// the constraint is unsatisfiable, which is how a domain reports a refuted
+    /// path.
+    fn assume(op: BinOp, value: &Self, bound: &Self) -> Self {
+        let _ = (op, bound);
+        value.clone()
+    }
+}
+
+/// What is known about every tracked place at a program point.
+pub type ScalarEnv<V> = InvertedMap<Place, V>;
+
+/// Temporaries that currently still hold the value of the variable they were
+/// loaded from.
+///
+/// This is what lets a branch condition constrain a *variable* rather than only
+/// the temporary the condition mentions. `while (i < 10)` lowers to a load of
+/// `i` into `%n0` followed by `prune %n0 < 10`; without the link, refining
+/// `%n0` teaches the analysis nothing about `i`, the loop counter stays
+/// `[0, +∞)`, and no bounds checker can be built on top.
+///
+/// An [`InvertedSet`] is the right shape: this is a *must* property (the link
+/// has to hold on every incoming path), so join is intersection. A store to `p`
+/// kills every link naming `p`, which is what keeps the refinement sound when a
+/// variable is written between its load and the test.
+pub type LoadLinks = InvertedSet<(Ident, Pvar)>;
+
+/// The analysis state: an environment, or `Bottom` for an unreachable point.
+///
+/// The [`Lifted`] wrapper is what separates "we know nothing here" (an empty
+/// environment) from "control never gets here" (bottom). Conflating them makes
+/// every refuted branch look like a point where all variables are unknown, and
+/// a checker then reports on paths that cannot run.
+pub type ScalarState<V> = Lifted<Pair<ScalarEnv<V>, LoadLinks>>;
+
+/// A forward analysis tracking one abstract value per scalar place.
+///
+/// `C` is the CFG view it runs over and `V` the abstract value; both are fixed
+/// at construction so the transfer functions monomorphize.
+pub struct ScalarAnalysis<C, V> {
+    escaping: HashSet<Pvar>,
+    marker: PhantomData<fn() -> (C, V)>,
+}
+
+impl<C: ProcCfg, V: ScalarValue> ScalarAnalysis<C, V> {
+    pub fn new(proc: &Procdesc) -> Self {
+        ScalarAnalysis {
+            escaping: escaping_places(proc),
+            marker: PhantomData,
+        }
+    }
+
+    /// Places the analysis refuses to track because their address is taken.
+    pub fn escaping(&self) -> &HashSet<Pvar> {
+        &self.escaping
+    }
+
+    pub fn is_tracked(&self, pvar: Pvar) -> bool {
+        !self.escaping.contains(&pvar)
+    }
+
+    /// Look a place up; absent means unconstrained.
+    pub fn lookup(&self, env: &ScalarEnv<V>, place: Place) -> V {
+        env.get(&place).cloned().unwrap_or_else(V::top)
+    }
+
+    /// The abstract value of a pure expression.
+    pub fn eval(&self, env: &ScalarEnv<V>, exp: &Exp) -> V {
+        match exp {
+            Exp::Var(id) => self.lookup(env, Place::Temp(*id)),
+            Exp::Const(Const::Int(value)) => V::constant(*value),
+            Exp::Const(Const::Null) => V::constant(0),
+            Exp::UnOp(op, operand) => V::unop(*op, &self.eval(env, operand)),
+            Exp::BinOp(op, lhs, rhs) => V::binop(*op, &self.eval(env, lhs), &self.eval(env, rhs)),
+            // A cast to at least 64 bits preserves the value; a narrowing one
+            // may wrap, and this domain models integers as unbounded, so it has
+            // to give up rather than pretend.
+            Exp::Cast(ty, operand) => match int_width(*ty) {
+                Some(bits) if bits >= 64 => self.eval(env, operand),
+                _ => V::top(),
+            },
+            _ => V::top(),
+        }
+    }
+
+    /// Every variable a temporary is currently known to mirror.
+    fn linked(&self, links: &LoadLinks, id: Ident) -> Vec<Pvar> {
+        links
+            .iter()
+            .filter(|(temp, _)| *temp == id)
+            .map(|(_, pvar)| *pvar)
+            .collect()
+    }
+
+    /// Refine `env` by assuming `cond` holds, or `None` if that is impossible.
+    fn assume(
+        &self,
+        env: ScalarEnv<V>,
+        links: &LoadLinks,
+        cond: &Exp,
+        taken: bool,
+    ) -> Option<ScalarEnv<V>> {
+        let Exp::BinOp(op, lhs, rhs) = cond else {
+            // Anything else is used as a truth value, refutable only when its
+            // abstract value settles the question.
+            let value = self.eval(&env, cond);
+            let refuted = if taken {
+                !value.may_be_nonzero()
+            } else {
+                !value.may_be(0)
+            };
+            return if refuted { None } else { Some(env) };
+        };
+
+        let Some(op) = (if taken { Some(*op) } else { negate(*op) }) else {
+            return Some(env); // not a comparison: nothing to refine
+        };
+        let lhs_value = self.eval(&env, lhs);
+        let rhs_value = self.eval(&env, rhs);
+
+        if let (Some(a), Some(b)) = (lhs_value.as_constant(), rhs_value.as_constant())
+            && !evaluate(op, a, b)
+        {
+            return None;
+        }
+
+        let mut refined = env;
+        if let Some(place) = self.place_of(lhs) {
+            let narrowed = V::assume(op, &lhs_value, &rhs_value);
+            if narrowed.is_bottom() {
+                return None;
+            }
+            refined = self.refine(refined, links, place, narrowed);
+        }
+        if let Some(place) = self.place_of(rhs)
+            && let Some(flipped) = flip(op)
+        {
+            let narrowed = V::assume(flipped, &rhs_value, &lhs_value);
+            if narrowed.is_bottom() {
+                return None;
+            }
+            refined = self.refine(refined, links, place, narrowed);
+        }
+        Some(refined)
+    }
+
+    /// Record `narrowed` for `place`, and for any variable `place` still
+    /// mirrors.
+    fn refine(
+        &self,
+        env: ScalarEnv<V>,
+        links: &LoadLinks,
+        place: Place,
+        narrowed: V,
+    ) -> ScalarEnv<V> {
+        let mut out = env.insert(place, narrowed.clone());
+        if let Place::Temp(id) = place {
+            for pvar in self.linked(links, id) {
+                out = out.insert(Place::Var(pvar), narrowed.clone());
+            }
+        }
+        out
+    }
+
+    /// The place an expression names directly, if any.
+    fn place_of(&self, exp: &Exp) -> Option<Place> {
+        match exp {
+            Exp::Var(id) => Some(Place::Temp(*id)),
+            Exp::Lvar(pvar) if self.is_tracked(*pvar) => Some(Place::Var(*pvar)),
+            _ => None,
+        }
+    }
+}
+
+impl<C: ProcCfg, V: ScalarValue> TransferFunctions for ScalarAnalysis<C, V> {
+    type Domain = ScalarState<V>;
+    type Cfg = C;
+
+    fn initial(&self, _cfg: &C, _entry: NodeId) -> Self::Domain {
+        // Nothing is known on entry: formals and globals are unconstrained.
+        Lifted::Value(Pair::new(ScalarEnv::top(), LoadLinks::top()))
+    }
+
+    fn exec_instr(
+        &self,
+        pre: Self::Domain,
+        _cfg: &C,
+        _node: NodeId,
+        _index: usize,
+        instr: &Instr,
+    ) -> Self::Domain {
+        let Lifted::Value(Pair {
+            first: env,
+            second: links,
+        }) = pre
+        else {
+            return Lifted::Bottom;
+        };
+
+        let (env, links) = match instr {
+            Instr::Load { id, exp, .. } => match exp {
+                Exp::Lvar(pvar) if self.is_tracked(*pvar) => {
+                    let value = self.lookup(&env, Place::Var(*pvar));
+                    (
+                        env.insert(Place::Temp(*id), value),
+                        links.insert((*id, *pvar)),
+                    )
+                }
+                // Reading through any other address: unconstrained, and no
+                // link to record.
+                _ => (env.insert(Place::Temp(*id), V::top()), links),
+            },
+            Instr::Store { lhs, rhs, .. } => match lhs {
+                Exp::Lvar(pvar) if self.is_tracked(*pvar) => {
+                    let value = self.eval(&env, rhs);
+                    (
+                        env.insert(Place::Var(*pvar), value),
+                        kill_links(&links, *pvar),
+                    )
+                }
+                // A store through a computed address cannot reach a tracked
+                // place — tracked means its address was never taken — so there
+                // is nothing to invalidate. That is what the escape pre-pass
+                // buys.
+                _ => (env, links),
+            },
+            Instr::Prune {
+                cond, true_branch, ..
+            } => {
+                return match self.assume(env, &links, cond, *true_branch) {
+                    Some(refined) => Lifted::Value(Pair::new(refined, links)),
+                    None => Lifted::Bottom,
+                };
+            }
+            // Same reasoning as an unresolved store: a callee reaches only
+            // places whose address escaped, and those are untracked.
+            Instr::Call { ret, .. } => match ret {
+                Some((id, _)) => (env.insert(Place::Temp(*id), V::top()), links),
+                None => (env, links),
+            },
+            Instr::Metadata { md, .. } => match md {
+                // Fresh storage with nothing in it. Forgetting any stale
+                // binding is what stops a reused name carrying a value across
+                // scopes.
+                Metadata::VariableLifetimeBegins { pvar, .. }
+                | Metadata::VariableLifetimeEnds { pvar }
+                | Metadata::Nullify { pvar } => {
+                    (env.remove(&Place::Var(*pvar)), kill_links(&links, *pvar))
+                }
+                Metadata::ExitScope { pvars } => pvars.iter().fold(
+                    (env, links),
+                    |(env, links), pvar| {
+                        (env.remove(&Place::Var(*pvar)), kill_links(&links, *pvar))
+                    },
+                ),
+                _ => (env, links),
+            },
+        };
+        Lifted::Value(Pair::new(env, links))
+    }
+}
+
+/// Places whose address is taken, and which therefore cannot be tracked
+/// without alias analysis.
+///
+/// An address is "taken" when `Lvar(p)` appears anywhere other than as the
+/// immediate target of a `load` or `store`: passed to a call, stored into
+/// memory, or used in arithmetic. Field and element bases count, since the
+/// address of `p.f` is a way to reach `p`.
+pub fn escaping_places(proc: &Procdesc) -> HashSet<Pvar> {
+    let mut escaping = HashSet::new();
+    let note = |exp: &Exp, escaping: &mut HashSet<Pvar>| {
+        exp.visit(&mut |sub| {
+            if let Exp::Lvar(pvar) = sub {
+                escaping.insert(*pvar);
+            }
+        });
+    };
+
+    for node in proc.nodes() {
+        for instr in &node.instrs {
+            match instr {
+                // A direct load or store does not take the address; anything
+                // more elaborate does.
+                Instr::Load {
+                    exp: Exp::Lvar(_), ..
+                } => {}
+                Instr::Load { exp, .. } => note(exp, &mut escaping),
+                Instr::Store { lhs, rhs, .. } => {
+                    if !matches!(lhs, Exp::Lvar(_)) {
+                        note(lhs, &mut escaping);
+                    }
+                    note(rhs, &mut escaping);
+                }
+                Instr::Prune { cond, .. } => note(cond, &mut escaping),
+                Instr::Call { callee, args, .. } => {
+                    note(callee, &mut escaping);
+                    for (arg, _) in args {
+                        note(arg, &mut escaping);
+                    }
+                }
+                Instr::Metadata { .. } => {}
+            }
+        }
+        match &node.terminator {
+            Terminator::Ret(Some(exp)) | Terminator::Throw(exp) => note(exp, &mut escaping),
+            Terminator::Jump(targets) => {
+                for target in targets {
+                    for arg in &target.args {
+                        note(arg, &mut escaping);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    escaping
+}
+
+/// Drop every link naming `pvar`. A temporary loaded from it no longer mirrors
+/// it once it has been written.
+fn kill_links(links: &LoadLinks, pvar: Pvar) -> LoadLinks {
+    let doomed: Vec<(Ident, Pvar)> = links
+        .iter()
+        .filter(|(_, p)| *p == pvar)
+        .copied()
+        .collect();
+    doomed.iter().fold(links.clone(), |acc, link| acc.remove(link))
+}
+
+fn int_width(ty: Ty) -> Option<u16> {
+    match ty.kind() {
+        TyKind::Int(int) => Some(int.bits),
+        _ => None,
+    }
+}
+
+fn negate(op: BinOp) -> Option<BinOp> {
+    Some(match op {
+        BinOp::Eq => BinOp::Ne,
+        BinOp::Ne => BinOp::Eq,
+        BinOp::Lt => BinOp::Ge,
+        BinOp::Le => BinOp::Gt,
+        BinOp::Gt => BinOp::Le,
+        BinOp::Ge => BinOp::Lt,
+        _ => return None,
+    })
+}
+
+/// `a op b` rewritten as `b op' a`.
+fn flip(op: BinOp) -> Option<BinOp> {
+    Some(match op {
+        BinOp::Eq => BinOp::Eq,
+        BinOp::Ne => BinOp::Ne,
+        BinOp::Lt => BinOp::Gt,
+        BinOp::Le => BinOp::Ge,
+        BinOp::Gt => BinOp::Lt,
+        BinOp::Ge => BinOp::Le,
+        _ => return None,
+    })
+}
+
+fn evaluate(op: BinOp, a: i128, b: i128) -> bool {
+    match op {
+        BinOp::Eq => a == b,
+        BinOp::Ne => a != b,
+        BinOp::Lt => a < b,
+        BinOp::Le => a <= b,
+        BinOp::Gt => a > b,
+        BinOp::Ge => a >= b,
+        _ => true,
+    }
+}
