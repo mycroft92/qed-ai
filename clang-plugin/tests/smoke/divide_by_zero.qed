@@ -1,0 +1,203 @@
+.language = c
+.source = "divide_by_zero.c"
+
+define intra_divide_by_literal_zero(&a : i32) : i32 !12:5 {
+  #entry [start]:
+    %n0 = load &a : i32 !13:10
+    ret %n0 / 0
+}
+
+define divide(&a : i32, &d : i32) : i32 !16:5 {
+  #entry [start]:
+    %n0 = load &a : i32 !17:10
+    %n1 = load &d : i32 !17:14
+    ret %n0 / %n1
+}
+
+define inter_divide_by_literal_zero(&a : i32) : i32 !20:5 {
+  #entry [start]:
+    %n0 = load &a : i32 !21:17
+    %n1 = call divide(%n0 : i32, 0 : i32) : i32 !21:10
+    ret %n1
+}
+
+define intra_modulo_by_zero(&a : i32) : i32 !26:5 {
+  #entry [start]:
+    %n0 = load &a : i32 !27:10
+    ret %n0 % 0
+}
+
+define modulo(&a : i32, &d : i32) : i32 !30:5 {
+  #entry [start]:
+    %n0 = load &a : i32 !31:10
+    %n1 = load &d : i32 !31:14
+    ret %n0 % %n1
+}
+
+define inter_modulo_by_zero(&a : i32) : i32 !34:5 {
+  #entry [start]:
+    %n0 = load &a : i32 !35:17
+    %n1 = call modulo(%n0 : i32, 0 : i32) : i32 !35:10
+    ret %n1
+}
+
+define intra_divide_by_zeroed_variable(&a : i32) : i32 !40:5 {
+  local &d : i32;
+
+  #entry [start]:
+    var_begin &d : i32 !41:7
+    store &d <- 0 : i32 !41:11
+    %n0 = load &a : i32 !42:10
+    %n1 = load &d : i32 !42:14
+    ret %n0 / %n1
+}
+
+define inter_divide_by_zeroed_variable(&a : i32) : i32 !45:5 {
+  local &d : i32;
+
+  #entry [start]:
+    var_begin &d : i32 !46:7
+    store &d <- 0 : i32 !46:11
+    %n0 = load &a : i32 !47:17
+    %n1 = load &d : i32 !47:20
+    %n2 = call divide(%n0 : i32, %n1 : i32) : i32 !47:10
+    ret %n2
+}
+
+define intra_divide_by_parameter(&a : i32, &d : i32) : i32 !52:5 {
+  #entry [start]:
+    %n0 = load &a : i32 !53:10
+    %n1 = load &d : i32 !53:14
+    ret %n0 / %n1
+}
+
+define inter_divide_by_parameter(&a : i32, &d : i32) : i32 !56:5 {
+  #entry [start]:
+    %n0 = load &a : i32 !57:17
+    %n1 = load &d : i32 !57:20
+    %n2 = call divide(%n0 : i32, %n1 : i32) : i32 !57:10
+    ret %n2
+}
+
+define intra_wrongly_guarded(&a : i32, &d : i32) : i32 !62:5 {
+  #entry [start]:
+    %n0 = load &d : i32 !63:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n0 != 0 !63:7
+    ret 0
+
+  #if_else_1 [prune]:
+    prune [if] not %n0 != 0 !63:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    %n1 = load &a : i32 !64:10
+    %n2 = load &d : i32 !64:14
+    ret %n1 / %n2
+}
+
+define inter_wrongly_guarded(&a : i32, &d : i32) : i32 !67:5 {
+  #entry [start]:
+    %n0 = load &d : i32 !68:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n0 != 0 !68:7
+    ret 0
+
+  #if_else_1 [prune]:
+    prune [if] not %n0 != 0 !68:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    %n1 = load &a : i32 !69:17
+    %n2 = load &d : i32 !69:20
+    %n3 = call divide(%n1 : i32, %n2 : i32) : i32 !69:10
+    ret %n3
+}
+
+define intra_divide_by_loop_variable(&a : i32, &n : i32) : i32 !74:5 {
+  local &total : i32;
+  local &i : i32;
+
+  #entry [start]:
+    var_begin &total : i32 !75:7
+    store &total <- 0 : i32 !75:15
+    var_begin &i : i32 !76:12
+    %n0 = load &n : i32 !76:16
+    store &i <- %n0 : i32 !76:16
+    jmp #for_head_0
+
+  #for_head_0 [join]:
+    %n1 = load &i : i32 !76:19
+    jmp #for_body_1, #for_exit_3
+
+  #for_body_1 [prune]:
+    prune [for] %n1 >= 0 !76:19
+    %n2 = load &total : i32 !77:5
+    %n3 = load &a : i32 !77:14
+    %n4 = load &i : i32 !77:18
+    store &total <- %n2 + %n3 / %n4 : i32 !77:5
+    jmp #for_step_2
+
+  #for_exit_3 [prune]:
+    prune [for] not %n1 >= 0 !76:19
+    jmp #for_after_4
+
+  #for_step_2:
+    %n5 = load &i : i32 !76:27
+    store &i <- %n5 - 1 : i32 !76:27
+    jmp #for_head_0
+
+  #for_after_4 [join]:
+    %n6 = load &total : i32 !79:10
+    ret %n6
+}
+
+define safe_intra_guarded(&a : i32, &d : i32) : i32 !84:5 {
+  #entry [start]:
+    %n0 = load &d : i32 !85:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n0 == 0 !85:7
+    ret 0
+
+  #if_else_1 [prune]:
+    prune [if] not %n0 == 0 !85:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    %n1 = load &a : i32 !86:10
+    %n2 = load &d : i32 !86:14
+    ret %n1 / %n2
+}
+
+define divide_after_check(&a : i32, &d : i32) : i32 !89:5 {
+  #entry [start]:
+    %n0 = load &d : i32 !90:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n0 == 0 !90:7
+    ret 0
+
+  #if_else_1 [prune]:
+    prune [if] not %n0 == 0 !90:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    %n1 = load &a : i32 !91:10
+    %n2 = load &d : i32 !91:14
+    ret %n1 / %n2
+}
+
+define safe_inter_guarded(&a : i32, &d : i32) : i32 !94:5 {
+  #entry [start]:
+    %n0 = load &a : i32 !95:29
+    %n1 = load &d : i32 !95:32
+    %n2 = call divide_after_check(%n0 : i32, %n1 : i32) : i32 !95:10
+    ret %n2
+}

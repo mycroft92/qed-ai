@@ -1,0 +1,178 @@
+.language = cpp
+.source = "cxx_dispatch.cpp"
+
+type Shape {
+  sides : i32;
+  method Shape::area<_ZN5Shape4areaEv>;
+}
+
+type Square : Shape {
+  side : i32;
+  method Square::area<_ZN6Square4areaEv>;
+}
+
+type Buffer {
+  data : [4]i32;
+}
+
+define Shape::area<_ZN5Shape4areaEv>(&this : *Shape) : i32 !13:15 {
+  #entry [start]:
+    ret 0
+}
+
+define Square::area<_ZN6Square4areaEv>(&this : *Square) : i32 !18:7 {
+  #entry [start]:
+    %n0 = load &this : *Square !18:23
+    %n1 = load %n0.Square.side : i32 !18:23
+    %n2 = load &this : *Square !18:30
+    %n3 = load %n2.Square.side : i32 !18:30
+    ret %n1 * %n3
+}
+
+define intra_null_receiver<_Z19intra_null_receiverv>() : i32 !27:5 {
+  local &s : *Shape;
+
+  #entry [start]:
+    var_begin &s : *Shape !28:10
+    store &s <- null : *Shape !28:14
+    %n0 = load &s : *Shape !29:10
+    %n1 = load %n0.Shape.sides : i32 !29:10
+    ret %n1
+}
+
+define call_area<_Z9call_areaP5Shape>(&s : *Shape) : i32 !32:5 {
+  #entry [start]:
+    %n0 = load &s : *Shape !33:10
+    %n1 = call [virtual] Shape::area<_ZN5Shape4areaEv>(%n0 : *Shape) : i32 !33:10
+    ret %n1
+}
+
+define inter_null_receiver<_Z19inter_null_receiverv>() : i32 !36:5 {
+  local &s : *Shape;
+
+  #entry [start]:
+    var_begin &s : *Shape !37:10
+    store &s <- null : *Shape !37:14
+    %n0 = load &s : *Shape !38:20
+    %n1 = call call_area<_Z9call_areaP5Shape>(%n0 : *Shape) : i32 !38:10
+    ret %n1
+}
+
+define intra_reference_from_null<_Z25intra_reference_from_nullv>() : i32 !43:5 {
+  local &p : *i32;
+  local &r : *i32;
+
+  #entry [start]:
+    var_begin &p : *i32 !44:8
+    store &p <- null : *i32 !44:12
+    var_begin &r : *i32 !45:8
+    %n0 = load &p : *i32 !45:13
+    store &r <- %n0 : *i32 !45:12
+    %n1 = load &r : *i32 !46:10
+    %n2 = load %n1 : i32 !46:10
+    ret %n2 + 1
+}
+
+define bump<_Z4bumpRi>(&r : *i32) : i32 !49:5 {
+  #entry [start]:
+    %n0 = load &r : *i32 !50:10
+    %n1 = load %n0 : i32 !50:10
+    ret %n1 + 1
+}
+
+define inter_reference_from_null<_Z25inter_reference_from_nullv>() : i32 !53:5 {
+  local &p : *i32;
+
+  #entry [start]:
+    var_begin &p : *i32 !54:8
+    store &p <- null : *i32 !54:12
+    %n0 = load &p : *i32 !55:16
+    %n1 = call bump<_Z4bumpRi>(%n0 : *i32) : i32 !55:10
+    ret %n1
+}
+
+define intra_member_array_overrun<_Z26intra_member_array_overrunP6Buffer>(&b : *Buffer) : i32 !60:5 {
+  #entry [start]:
+    %n0 = load &b : *Buffer !61:10
+    %n1 = load %n0.Buffer.data[4] : i32 !61:10
+    ret %n1
+}
+
+define element_at<_Z10element_atP6Bufferi>(&b : *Buffer, &i : i32) : i32 !64:5 {
+  #entry [start]:
+    %n0 = load &b : *Buffer !65:10
+    %n1 = load &i : i32 !65:18
+    %n2 = load %n0.Buffer.data[%n1] : i32 !65:10
+    ret %n2
+}
+
+define inter_member_array_overrun<_Z26inter_member_array_overrunP6Buffer>(&b : *Buffer) : i32 !68:5 {
+  #entry [start]:
+    %n0 = load &b : *Buffer !69:21
+    %n1 = call element_at<_Z10element_atP6Bufferi>(%n0 : *Buffer, 4 : i32) : i32 !69:10
+    ret %n1
+}
+
+define safe_intra_guarded_receiver<_Z27safe_intra_guarded_receiverP5Shape>(&s : *Shape) : i32 !74:5 {
+  #entry [start]:
+    %n0 = load &s : *Shape !75:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n0 == null !75:7
+    ret 0
+
+  #if_else_1 [prune]:
+    prune [if] not %n0 == null !75:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    %n1 = load &s : *Shape !76:10
+    %n2 = call [virtual] Shape::area<_ZN5Shape4areaEv>(%n1 : *Shape) : i32 !76:10
+    ret %n2
+}
+
+define area_after_check<_Z16area_after_checkP5Shape>(&s : *Shape) : i32 !79:5 {
+  #entry [start]:
+    %n0 = load &s : *Shape !80:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n0 == null !80:7
+    ret 0
+
+  #if_else_1 [prune]:
+    prune [if] not %n0 == null !80:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    %n1 = load &s : *Shape !81:10
+    %n2 = call [virtual] Shape::area<_ZN5Shape4areaEv>(%n1 : *Shape) : i32 !81:10
+    ret %n2
+}
+
+define safe_inter_guarded_receiver<_Z27safe_inter_guarded_receiverP5Shape>(&s : *Shape) : i32 !84:5 {
+  #entry [start]:
+    %n0 = load &s : *Shape !85:27
+    %n1 = call area_after_check<_Z16area_after_checkP5Shape>(%n0 : *Shape) : i32 !85:10
+    ret %n1
+}
+
+define safe_intra_qualified_call<_Z25safe_intra_qualified_callP6Square>(&sq : *Square) : i32 !90:5 {
+  #entry [start]:
+    %n0 = load &sq : *Square !91:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n0 == null !91:7
+    ret 0
+
+  #if_else_1 [prune]:
+    prune [if] not %n0 == null !91:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    %n1 = load &sq : *Square !92:10
+    %n2 = call Shape::area<_ZN5Shape4areaEv>((*Shape) %n1 : *Shape) : i32 !92:10
+    ret %n2
+}

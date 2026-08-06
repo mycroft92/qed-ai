@@ -1,0 +1,178 @@
+.language = c
+.source = "memory_leak.c"
+
+declare malloc(&p0 : u64) : *void !12:7
+
+declare free(&p0 : *void) : void !13:6
+
+define intra_leak_always() : i32 !17:5 {
+  local &p : *i32;
+
+  #entry [start]:
+    var_begin &p : *i32 !18:8
+    %n0 = call malloc((u64) 4 : u64) : *void !18:19
+    store &p <- (*i32) %n0 : *i32 !18:12
+    %n1 = load &p : *i32 !19:4
+    store %n1 <- 1 : i32 !19:3
+    ret 0
+}
+
+define allocate() : *i32 !23:6 {
+  #entry [start]:
+    %n0 = call malloc((u64) 4 : u64) : *void !24:17
+    ret (*i32) %n0
+}
+
+define inter_leak_always() : i32 !27:5 {
+  local &p : *i32;
+
+  #entry [start]:
+    var_begin &p : *i32 !28:8
+    %n0 = call allocate() : *i32 !28:12
+    store &p <- %n0 : *i32 !28:12
+    %n1 = load &p : *i32 !29:4
+    store %n1 <- 1 : i32 !29:3
+    ret 0
+}
+
+define intra_leak_on_error(&flag : i32) : i32 !35:5 {
+  local &p : *i32;
+
+  #entry [start]:
+    var_begin &p : *i32 !36:8
+    %n0 = call malloc((u64) 4 : u64) : *void !36:19
+    store &p <- (*i32) %n0 : *i32 !36:12
+    %n1 = load &flag : i32 !37:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n1 !37:7
+    ret -1
+
+  #if_else_1 [prune]:
+    prune [if] not %n1 !37:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    %n2 = load &p : *i32 !38:8
+    call free((*void) %n2 : *void) : void !38:3
+    ret 0
+}
+
+define inter_leak_on_error(&flag : i32) : i32 !42:5 {
+  local &p : *i32;
+
+  #entry [start]:
+    var_begin &p : *i32 !43:8
+    %n0 = call allocate() : *i32 !43:12
+    store &p <- %n0 : *i32 !43:12
+    %n1 = load &flag : i32 !44:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n1 !44:7
+    ret -1
+
+  #if_else_1 [prune]:
+    prune [if] not %n1 !44:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    %n2 = load &p : *i32 !45:8
+    call free((*void) %n2 : *void) : void !45:3
+    ret 0
+}
+
+define intra_leak_by_overwrite() : i32 !51:5 {
+  local &p : *i32;
+
+  #entry [start]:
+    var_begin &p : *i32 !52:8
+    %n0 = call malloc((u64) 4 : u64) : *void !52:19
+    store &p <- (*i32) %n0 : *i32 !52:12
+    %n1 = call malloc((u64) 4 : u64) : *void !53:14
+    store &p <- (*i32) %n1 : *i32 !53:3
+    %n2 = load &p : *i32 !54:8
+    call free((*void) %n2 : *void) : void !54:3
+    ret 0
+}
+
+define inter_leak_by_overwrite() : i32 !58:5 {
+  local &p : *i32;
+
+  #entry [start]:
+    var_begin &p : *i32 !59:8
+    %n0 = call allocate() : *i32 !59:12
+    store &p <- %n0 : *i32 !59:12
+    %n1 = call allocate() : *i32 !60:7
+    store &p <- %n1 : *i32 !60:3
+    %n2 = load &p : *i32 !61:8
+    call free((*void) %n2 : *void) : void !61:3
+    ret 0
+}
+
+define safe_intra_no_leak(&flag : i32) : i32 !67:5 {
+  local &p : *i32;
+
+  #entry [start]:
+    var_begin &p : *i32 !68:8
+    %n0 = call malloc((u64) 4 : u64) : *void !68:19
+    store &p <- (*i32) %n0 : *i32 !68:12
+    %n1 = load &flag : i32 !69:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n1 !69:7
+    %n2 = load &p : *i32 !70:10
+    call free((*void) %n2 : *void) : void !70:5
+    ret -1
+
+  #if_else_1 [prune]:
+    prune [if] not %n1 !69:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    %n3 = load &p : *i32 !73:8
+    call free((*void) %n3 : *void) : void !73:3
+    ret 0
+}
+
+define safe_inter_no_leak(&flag : i32) : i32 !77:5 {
+  local &p : *i32;
+
+  #entry [start]:
+    var_begin &p : *i32 !78:8
+    %n0 = call allocate() : *i32 !78:12
+    store &p <- %n0 : *i32 !78:12
+    %n1 = load &flag : i32 !79:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n1 !79:7
+    %n2 = load &p : *i32 !80:10
+    call free((*void) %n2 : *void) : void !80:5
+    ret -1
+
+  #if_else_1 [prune]:
+    prune [if] not %n1 !79:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    %n3 = load &p : *i32 !83:8
+    call free((*void) %n3 : *void) : void !83:3
+    ret 0
+}
+
+define safe_intra_ownership_returned() : *i32 !89:6 {
+  #entry [start]:
+    %n0 = call malloc((u64) 4 : u64) : *void !90:17
+    ret (*i32) %n0
+}
+
+define safe_inter_ownership_out_param(&out : **i32) : void !93:6 {
+  #entry [start]:
+    %n0 = load &out : **i32 !94:4
+    %n1 = call allocate() : *i32 !94:10
+    store %n0 <- %n1 : *i32 !94:3
+    ret
+}

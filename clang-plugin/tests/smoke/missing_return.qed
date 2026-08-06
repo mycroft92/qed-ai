@@ -1,0 +1,219 @@
+.language = c
+.source = "missing_return.c"
+
+define intra_no_return(&a : i32) : i32 !13:5 {
+  local &b : i32;
+
+  #entry [start]:
+    var_begin &b : i32 !14:7
+    %n0 = load &a : i32 !14:11
+    store &b <- %n0 + 1 : i32 !14:11
+    %n1 = load &b : i32 !15:9
+    unreachable
+}
+
+define falls_off_the_end(&a : i32) : i32 !18:5 {
+  local &b : i32;
+
+  #entry [start]:
+    var_begin &b : i32 !19:7
+    %n0 = load &a : i32 !19:11
+    store &b <- %n0 + 1 : i32 !19:11
+    %n1 = load &b : i32 !20:9
+    unreachable
+}
+
+define inter_no_return(&a : i32) : i32 !23:5 {
+  #entry [start]:
+    %n0 = load &a : i32 !24:28
+    %n1 = call falls_off_the_end(%n0 : i32) : i32 !24:10
+    ret %n1 + 1
+}
+
+define intra_one_branch_returns(&a : i32) : i32 !29:5 {
+  #entry [start]:
+    %n0 = load &a : i32 !30:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n0 > 0 !30:7
+    ret 1
+
+  #if_else_1 [prune]:
+    prune [if] not %n0 > 0 !30:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    unreachable
+}
+
+define returns_only_when_positive(&a : i32) : i32 !33:5 {
+  #entry [start]:
+    %n0 = load &a : i32 !34:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n0 > 0 !34:7
+    ret 1
+
+  #if_else_1 [prune]:
+    prune [if] not %n0 > 0 !34:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    unreachable
+}
+
+define inter_one_branch_returns(&a : i32) : i32 !37:5 {
+  #entry [start]:
+    %n0 = load &a : i32 !38:37
+    %n1 = call returns_only_when_positive(%n0 : i32) : i32 !38:10
+    ret %n1
+}
+
+define intra_return_in_loop_only(&n : i32) : i32 !43:5 {
+  local &i : i32;
+
+  #entry [start]:
+    var_begin &i : i32 !44:12
+    store &i <- 0 : i32 !44:16
+    jmp #for_head_0
+
+  #for_head_0 [join]:
+    %n0 = load &i : i32 !44:19
+    %n1 = load &n : i32 !44:23
+    jmp #for_body_1, #for_exit_3
+
+  #for_body_1 [prune]:
+    prune [for] %n0 < %n1 !44:19
+    %n2 = load &i : i32 !45:9
+    jmp #if_then_5, #if_else_6
+
+  #for_exit_3 [prune]:
+    prune [for] not %n0 < %n1 !44:19
+    jmp #for_after_4
+
+  #if_then_5 [prune]:
+    prune [if] %n2 == 3 !45:9
+    %n3 = load &i : i32 !45:26
+    ret %n3
+
+  #if_else_6 [prune]:
+    prune [if] not %n2 == 3 !45:9
+    jmp #if_join_7
+
+  #if_join_7 [join]:
+    jmp #for_step_2
+
+  #for_step_2:
+    %n4 = load &i : i32 !44:26
+    store &i <- %n4 + 1 : i32 !44:26
+    jmp #for_head_0
+
+  #for_after_4 [join]:
+    unreachable
+}
+
+define find_three(&n : i32) : i32 !49:5 {
+  local &i : i32;
+
+  #entry [start]:
+    var_begin &i : i32 !50:12
+    store &i <- 0 : i32 !50:16
+    jmp #for_head_0
+
+  #for_head_0 [join]:
+    %n0 = load &i : i32 !50:19
+    %n1 = load &n : i32 !50:23
+    jmp #for_body_1, #for_exit_3
+
+  #for_body_1 [prune]:
+    prune [for] %n0 < %n1 !50:19
+    %n2 = load &i : i32 !51:9
+    jmp #if_then_5, #if_else_6
+
+  #for_exit_3 [prune]:
+    prune [for] not %n0 < %n1 !50:19
+    jmp #for_after_4
+
+  #if_then_5 [prune]:
+    prune [if] %n2 == 3 !51:9
+    %n3 = load &i : i32 !51:26
+    ret %n3
+
+  #if_else_6 [prune]:
+    prune [if] not %n2 == 3 !51:9
+    jmp #if_join_7
+
+  #if_join_7 [join]:
+    jmp #for_step_2
+
+  #for_step_2:
+    %n4 = load &i : i32 !50:26
+    store &i <- %n4 + 1 : i32 !50:26
+    jmp #for_head_0
+
+  #for_after_4 [join]:
+    unreachable
+}
+
+define inter_return_in_loop_only(&n : i32) : i32 !55:5 {
+  #entry [start]:
+    %n0 = load &n : i32 !56:21
+    %n1 = call find_three(%n0 : i32) : i32 !56:10
+    ret %n1
+}
+
+define intra_switch_without_default(&a : i32) : i32 !61:5 {
+  #entry [start]:
+    %n0 = load &a : i32 !62:11
+    jmp #sw_hit_4, #sw_miss_5
+
+  #sw_hit_4 [prune]:
+    prune [switch] %n0 == 0 !62:11
+    jmp #sw_body_1
+
+  #sw_miss_5 [prune]:
+    prune [switch] not %n0 == 0 !62:11
+    jmp #sw_hit_6, #sw_miss_7
+
+  #sw_hit_6 [prune]:
+    prune [switch] %n0 == 1 !62:11
+    jmp #sw_body_2
+
+  #sw_miss_7 [prune]:
+    prune [switch] not %n0 == 1 !62:11
+    jmp #sw_exit_3
+
+  #sw_body_1 [join]:
+    ret 10
+
+  #sw_body_2 [join]:
+    ret 20
+
+  #sw_exit_3 [join]:
+    unreachable
+}
+
+define safe_all_paths_return(&a : i32) : i32 !70:5 {
+  #entry [start]:
+    %n0 = load &a : i32 !71:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n0 > 0 !71:7
+    ret 1
+
+  #if_else_1 [prune]:
+    prune [if] not %n0 > 0 !71:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    ret 0
+}
+
+define safe_void_falls_through(&a : i32) : void !75:6 {
+  #entry [start]:
+    %n0 = load &a : i32 !76:9
+    ret
+}

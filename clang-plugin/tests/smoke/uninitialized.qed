@@ -1,0 +1,233 @@
+.language = c
+.source = "uninitialized.c"
+
+type Pair {
+  a : i32;
+  b : i32;
+}
+
+define intra_read_before_write() : i32 !15:5 {
+  local &x : i32;
+
+  #entry [start]:
+    var_begin &x : i32 !16:7
+    %n0 = load &x : i32 !17:10
+    ret %n0
+}
+
+define read_through(&p : *i32) : i32 !20:5 {
+  #entry [start]:
+    %n0 = load &p : *i32 !21:11
+    %n1 = load %n0 : i32 !21:10
+    ret %n1
+}
+
+define inter_read_before_write() : i32 !24:5 {
+  local &x : i32;
+
+  #entry [start]:
+    var_begin &x : i32 !25:7
+    %n0 = call read_through(&x : *i32) : i32 !26:10
+    ret %n0
+}
+
+define intra_written_on_one_branch(&flag : i32) : i32 !31:5 {
+  local &x : i32;
+
+  #entry [start]:
+    var_begin &x : i32 !32:7
+    %n0 = load &flag : i32 !33:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n0 !33:7
+    store &x <- 1 : i32 !33:15
+    jmp #if_join_2
+
+  #if_else_1 [prune]:
+    prune [if] not %n0 !33:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    %n1 = load &x : i32 !34:10
+    ret %n1
+}
+
+define write_when(&p : *i32, &flag : i32) : void !37:6 {
+  #entry [start]:
+    %n0 = load &flag : i32 !38:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n0 !38:7
+    %n1 = load &p : *i32 !38:16
+    store %n1 <- 1 : i32 !38:15
+    jmp #if_join_2
+
+  #if_else_1 [prune]:
+    prune [if] not %n0 !38:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    ret
+}
+
+define inter_written_on_one_branch(&flag : i32) : i32 !41:5 {
+  local &x : i32;
+
+  #entry [start]:
+    var_begin &x : i32 !42:7
+    %n0 = load &flag : i32 !43:18
+    call write_when(&x : *i32, %n0 : i32) : void !43:3
+    %n1 = load &x : i32 !44:10
+    ret %n1
+}
+
+define intra_written_in_loop_only(&n : i32) : i32 !49:5 {
+  local &x : i32;
+  local &i : i32;
+
+  #entry [start]:
+    var_begin &x : i32 !50:7
+    var_begin &i : i32 !51:12
+    store &i <- 0 : i32 !51:16
+    jmp #for_head_0
+
+  #for_head_0 [join]:
+    %n0 = load &i : i32 !51:19
+    %n1 = load &n : i32 !51:23
+    jmp #for_body_1, #for_exit_3
+
+  #for_body_1 [prune]:
+    prune [for] %n0 < %n1 !51:19
+    %n2 = load &i : i32 !51:37
+    store &x <- %n2 : i32 !51:33
+    jmp #for_step_2
+
+  #for_exit_3 [prune]:
+    prune [for] not %n0 < %n1 !51:19
+    jmp #for_after_4
+
+  #for_step_2:
+    %n3 = load &i : i32 !51:26
+    store &i <- %n3 + 1 : i32 !51:26
+    jmp #for_head_0
+
+  #for_after_4 [join]:
+    %n4 = load &x : i32 !52:10
+    ret %n4
+}
+
+define write_n_times(&p : *i32, &n : i32) : void !55:6 {
+  local &i : i32;
+
+  #entry [start]:
+    var_begin &i : i32 !56:12
+    store &i <- 0 : i32 !56:16
+    jmp #for_head_0
+
+  #for_head_0 [join]:
+    %n0 = load &i : i32 !56:19
+    %n1 = load &n : i32 !56:23
+    jmp #for_body_1, #for_exit_3
+
+  #for_body_1 [prune]:
+    prune [for] %n0 < %n1 !56:19
+    %n2 = load &p : *i32 !56:34
+    %n3 = load &i : i32 !56:38
+    store %n2 <- %n3 : i32 !56:33
+    jmp #for_step_2
+
+  #for_exit_3 [prune]:
+    prune [for] not %n0 < %n1 !56:19
+    jmp #for_after_4
+
+  #for_step_2:
+    %n4 = load &i : i32 !56:26
+    store &i <- %n4 + 1 : i32 !56:26
+    jmp #for_head_0
+
+  #for_after_4 [join]:
+    ret
+}
+
+define inter_written_in_loop_only(&n : i32) : i32 !59:5 {
+  local &x : i32;
+
+  #entry [start]:
+    var_begin &x : i32 !60:7
+    %n0 = load &n : i32 !61:21
+    call write_n_times(&x : *i32, %n0 : i32) : void !61:3
+    %n1 = load &x : i32 !62:10
+    ret %n1
+}
+
+define intra_partial_struct() : i32 !67:5 {
+  local &p : Pair;
+
+  #entry [start]:
+    var_begin &p : Pair !68:15
+    store &p.Pair.a <- 1 : i32 !69:3
+    %n0 = load &p.Pair.a : i32 !70:10
+    %n1 = load &p.Pair.b : i32 !70:16
+    ret %n0 + %n1
+}
+
+define sum_pair(&p : *Pair) : i32 !73:5 {
+  #entry [start]:
+    %n0 = load &p : *Pair !74:10
+    %n1 = load %n0.Pair.a : i32 !74:10
+    %n2 = load &p : *Pair !74:17
+    %n3 = load %n2.Pair.b : i32 !74:17
+    ret %n1 + %n3
+}
+
+define inter_partial_struct() : i32 !77:5 {
+  local &p : Pair;
+
+  #entry [start]:
+    var_begin &p : Pair !78:15
+    store &p.Pair.a <- 1 : i32 !79:3
+    %n0 = call sum_pair(&p : *Pair) : i32 !80:10
+    ret %n0
+}
+
+define safe_intra_all_branches_write(&flag : i32) : i32 !85:5 {
+  local &x : i32;
+
+  #entry [start]:
+    var_begin &x : i32 !86:7
+    %n0 = load &flag : i32 !87:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n0 !87:7
+    store &x <- 1 : i32 !87:15
+    jmp #if_join_2
+
+  #if_else_1 [prune]:
+    prune [if] not %n0 !87:7
+    store &x <- 2 : i32 !87:31
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    %n1 = load &x : i32 !88:10
+    ret %n1
+}
+
+define write_always(&p : *i32) : void !91:6 {
+  #entry [start]:
+    %n0 = load &p : *i32 !92:4
+    store %n0 <- 1 : i32 !92:3
+    ret
+}
+
+define safe_inter_callee_writes() : i32 !95:5 {
+  local &x : i32;
+
+  #entry [start]:
+    var_begin &x : i32 !96:7
+    call write_always(&x : *i32) : void !97:3
+    %n0 = load &x : i32 !98:10
+    ret %n0
+}

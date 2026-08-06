@@ -47,10 +47,18 @@ mismatch shows up as a load failure or a crash, not a diagnostic.
 
 ## Tests
 
-`crates/qed-cli/tests/frontend_c.rs` compiles every `.c` fixture in `tests/`,
-parses and validates the result, and compares it against the `.qed` golden. The
-goldens hold the **canonical** form, so they are what `qed check --print`
-produces, not the plugin's raw output.
+`crates/qed-cli/tests/frontend_c.rs` compiles every `.c` / `.cpp` fixture in
+`tests/`, parses and validates the result, and compares it against the `.qed`
+golden. The goldens hold the **canonical** form, so they are what
+`qed check --print` produces, not the plugin's raw output.
+
+`tests/smoke/` is a separate suite of deliberately buggy programs — null
+dereference, out-of-bounds access, missing return, use after free, leaks,
+uninitialised reads, division by zero — each with paired `intra_` and `inter_`
+variants of the same defect plus `safe_` controls. It asserts that the plugin
+lowers defective code faithfully, not that anything detects the bugs; see
+`tests/smoke/README.md`. Run one with `cargo test --test smoke null_deref`, or
+read its IR with `./clang-plugin/smoke.sh null_deref`.
 
 The test skips itself when the plugin has not been built, so `cargo test` still
 works without a Clang development install. `QED_BLESS=1` rewrites the goldens.
