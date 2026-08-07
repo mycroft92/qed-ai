@@ -207,12 +207,13 @@ impl Printer<'_> {
             }
             Instr::Call {
                 ret,
+                ret_ty,
                 callee,
                 args,
                 flags,
                 loc,
             } => {
-                if let Some((id, _)) = ret {
+                if let Some(id) = ret {
                     let _ = write!(self.out, "{id} = ");
                 }
                 self.push("call ");
@@ -234,7 +235,6 @@ impl Printer<'_> {
                     let _ = write!(self.out, " : {ty}");
                 }
                 self.push(")");
-                let ret_ty = ret.map(|(_, ty)| ty).unwrap_or_else(Ty::void);
                 let _ = write!(self.out, " : {ret_ty}");
                 self.loc(*loc);
             }
@@ -398,7 +398,12 @@ impl Printer<'_> {
                     if i > 0 {
                         self.push(", ");
                     }
-                    self.exp(capture, 0);
+                    if capture.mode.is_by_reference() {
+                        self.push("ref ");
+                    }
+                    let _ = write!(self.out, "{} <- ", capture.pvar);
+                    self.exp(&capture.exp, 0);
+                    let _ = write!(self.out, " : {}", capture.ty);
                 }
                 self.push(")");
             }

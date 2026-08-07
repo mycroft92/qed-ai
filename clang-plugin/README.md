@@ -77,7 +77,8 @@ are single-assignment by construction.
 | arithmetic, comparison, bitwise, casts, `sizeof` | |
 | calls, indirect calls, function pointers | variadics |
 | structs, fields, arrays, pointers, globals, enums | unions, bitfields |
-| C++ classes, base classes, methods, virtual dispatch, references, overloads | constructors, destructors, `new`/`delete`, templates, lambdas, exceptions |
+| C++ classes, base classes, methods, virtual dispatch, references, overloads | constructors, destructors, `new`/`delete`, templates, exceptions |
+| lambdas and their captures, by value, by reference, and `[this]` | generic lambdas, init-captures |
 
 Two invariants in the control-flow lowering are easy to get wrong and worth
 stating, because both produce IR that validates cleanly while asserting
@@ -108,6 +109,35 @@ nothing that an attribute on the value cannot express later.
 Template *bodies* are not lowered, but each instantiation's signature is
 emitted as a `declare`, so a call site names something the module declares
 rather than an unknown.
+
+### Lambdas
+
+A lambda lowers to the IR's own closure form, not to the closure *class* Clang
+models it with:
+
+```
+store &f <- closure lambda_23_12::operator__<_ZZ...clEi>(ref &total <- &total : *i32) : lambda_23_12
+%n0 = load &f : lambda_23_12
+call [indirect] %n0(%n1 : i32) : i32
+```
+
+The structural lowering — a record with a field per capture plus an
+`operator()` method — would be faithful and useless: it needs object
+construction, which this frontend refuses, and it discards the fact that the
+thing is a closure, which is precisely what a checker reasoning about captured
+lifetimes needs. Calling one is an indirect call through the closure value, so
+a domain that tracked the closure can resolve the target.
+
+The call operator is emitted as a procedure whose environment is declared with
+`capture`, and it takes **no** `this` formal — a lambda's state is its captures.
+`[this]` binds the *enclosing* receiver, typed from the closure class's capture
+field rather than from the call operator, whose own `this` is the closure
+object. By-reference captures hold an address, so a use inside the body costs
+one more load than a by-value one.
+
+Clang's AST makes this easier than it sounds: inside a lambda body a use of a
+captured variable is still a `DeclRefExpr` to the *original* `VarDecl`, since
+the rewrite to a member access only happens in CodeGen.
 
 Lowering is **all-or-nothing per procedure**. On meeting anything unmodelled,
 the walker abandons the body and the emitter writes a `declare` instead of a

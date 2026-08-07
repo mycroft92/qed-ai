@@ -36,8 +36,34 @@ public:
 
   const std::string &failureReason() const { return Failure; }
 
+  /// Lambda classes encountered while lowering the last procedure. Their call
+  /// operators are procedures in their own right and must be emitted too.
+  std::vector<const clang::CXXRecordDecl *> takePendingLambdas() {
+    return std::move(PendingLambdas);
+  }
+
+  /// Lower a lambda's call operator, binding its captures. Called by the module
+  /// emitter for each class `takePendingLambdas` handed back.
+  std::string lowerCallOperator(const clang::CXXRecordDecl *Lambda);
+
 private:
+  /// How a lambda body refers to one of its captures.
+  struct CaptureBinding {
+    std::string Name;
+    /// By-reference captures hold an address, so a use needs one more
+    /// dereference than the binding's own slot.
+    bool ByRef = false;
+  };
+
   // -- bookkeeping ---------------------------------------------------------
+
+  /// The shared body of `lower` and `lowerCallOperator`. `SuppressThis` drops
+  /// the implicit receiver: a lambda's state is its captures, not a `this`.
+  std::string lowerWithCaptures(
+      const clang::FunctionDecl *FD,
+      const std::map<const clang::VarDecl *, CaptureBinding> &Bindings,
+      const std::vector<std::pair<std::string, std::string>> &CaptureDecls,
+      bool SuppressThis);
 
   /// Abandon this procedure. The first reason recorded is the one reported.
   void fail(const std::string &Reason);
@@ -95,6 +121,14 @@ private:
   /// the initializer's *address*, not its value.
   std::string valueFor(const clang::Expr *E, clang::QualType Target);
 
+  /// A lambda becomes a first-class closure: the call operator's procedure name
+  /// plus the environment it carries.
+  std::string lambda(const clang::LambdaExpr *E);
+
+  /// The capture a `DeclRefExpr` names when lowering a lambda body, or null
+  /// when it names an ordinary variable.
+  const CaptureBinding *capturedBinding(const clang::VarDecl *VD) const;
+
   clang::ASTContext &Ctx;
   TypeLowering &Types;
 
@@ -107,9 +141,20 @@ private:
   std::vector<bool> Terminated;
 
   std::vector<std::pair<std::string, std::string>> Locals;
+  /// `capture` declarations, when lowering a lambda's call operator.
+  std::vector<std::pair<std::string, std::string>> Captured;
   std::map<const clang::VarDecl *, std::string> VarNames;
   std::map<std::string, unsigned> NameUses;
   std::map<const clang::LabelDecl *, std::string> LabelNodes;
+
+  /// When lowering a lambda's call operator, the variables the enclosing
+  /// lambda captured. A use of one inside the body is a `Pvar` of kind
+  /// `Captured`, not a reference to the original local.
+  std::map<const clang::VarDecl *, CaptureBinding> Captures;
+
+  /// Lambda classes met while lowering, whose call operators still need
+  /// emitting. The module emitter drains this after each procedure.
+  std::vector<const clang::CXXRecordDecl *> PendingLambdas;
 
   /// Targets for `break` and `continue`, innermost last.
   struct LoopTargets {

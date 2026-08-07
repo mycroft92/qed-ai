@@ -33,7 +33,7 @@ pub mod typ;
 pub mod validate;
 
 pub use cfg::{JumpTarget, Node, NodeId, NodeKind, ProcAttributes, Procdesc, Terminator};
-pub use exp::{BinOp, Const, Exp, FloatBits, UnOp};
+pub use exp::{BinOp, CaptureMode, Captured, Const, Exp, FloatBits, UnOp};
 pub use instr::{CallFlags, Instr, Metadata, PruneKind};
 pub use intern::Symbol;
 pub use loc::Loc;

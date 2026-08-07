@@ -19,6 +19,9 @@ canonical form, so they double as a style guide.
   identifier character. `a % b` is a remainder; `a %b` is a lexing error. The
   printer always emits spaces around binary operators, so canonical files never
   hit this.
+- Identifiers are `[A-Za-z_][A-Za-z0-9_$]*`. `$` is admitted inside a word
+  because Itanium manglings of lambdas contain it, and a mangled name is what a
+  procedure's disambiguator holds.
 - Integers are decimal or `0x`-prefixed hex; hex is an input convenience and
   prints back as decimal. Floats need a decimal point.
 - Strings are double-quoted with `\"`, `\\`, `\n`, `\t`, `\0` escapes.

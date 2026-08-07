@@ -138,8 +138,12 @@ fn is_word_start(c: char) -> bool {
     c.is_ascii_alphabetic() || c == '_'
 }
 
+/// `$` is allowed *inside* a word but cannot start one. Itanium manglings of
+/// lambdas and other unnamed entities contain it — `_ZZ7counteriENK3$_0clEi` —
+/// and a mangled name is exactly what a `Procname`'s disambiguator holds. It is
+/// not otherwise meaningful in the grammar, so admitting it costs nothing.
 fn is_word_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '_'
+    c.is_ascii_alphanumeric() || c == '_' || c == '$'
 }
 
 impl<'a> Lexer<'a> {

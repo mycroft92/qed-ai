@@ -304,7 +304,7 @@ impl<C: ProcCfg, V: ScalarValue> TransferFunctions for ScalarAnalysis<C, V> {
             // Same reasoning as an unresolved store: a callee reaches only
             // places whose address escaped, and those are untracked.
             Instr::Call { ret, .. } => match ret {
-                Some((id, _)) => (env.insert(Place::Temp(*id), V::top()), links),
+                Some(id) => (env.insert(Place::Temp(*id), V::top()), links),
                 None => (env, links),
             },
             Instr::Metadata { md, .. } => match md {

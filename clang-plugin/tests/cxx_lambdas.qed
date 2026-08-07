@@ -1,0 +1,202 @@
+.language = cpp
+.source = "cxx_lambdas.cpp"
+
+type Box {
+  value : i32;
+  method Box::scaled<_ZN3Box6scaledEi>;
+}
+
+define no_captures<_Z11no_capturesi>(&x : i32) : i32 !9:5 {
+  local &f : lambda_10_12;
+
+  #entry [start]:
+    var_begin &f : lambda_10_12 !10:8
+    store &f <- closure lambda_10_12::operator__<_ZZ11no_capturesiENK3$_0clEi>() : lambda_10_12 !10:12
+    %n0 = load &f : lambda_10_12 !11:11
+    %n1 = load &x : i32 !11:12
+    %n2 = call [indirect] %n0(%n1 : i32) : i32 !11:11
+    ret %n2
+}
+
+define lambda_10_12::operator__<_ZZ11no_capturesiENK3$_0clEi>(&a : i32) : i32 !10:12 {
+  #entry [start]:
+    %n0 = load &a : i32 !10:31
+    ret %n0 + 1
+}
+
+define capture_by_value<_Z16capture_by_valuei>(&seed : i32) : i32 !14:5 {
+  local &f : lambda_15_12;
+
+  #entry [start]:
+    var_begin &f : lambda_15_12 !15:8
+    %n0 = load &seed : i32 !15:13
+    store &f <- closure lambda_15_12::operator__<_ZZ16capture_by_valueiENK3$_0clEi>(&seed <- %n0 : i32) : lambda_15_12 !15:12
+    %n1 = load &f : lambda_15_12 !16:11
+    %n2 = call [indirect] %n1(1 : i32) : i32 !16:11
+    ret %n2
+}
+
+define lambda_15_12::operator__<_ZZ16capture_by_valueiENK3$_0clEi>(&a : i32) : i32 !15:12 {
+  capture &seed : i32;
+
+  #entry [start]:
+    %n0 = load &a : i32 !15:35
+    %n1 = load &seed : i32 !15:39
+    ret %n0 + %n1
+}
+
+define capture_by_reference<_Z20capture_by_referencei>(&seed : i32) : i32 !21:5 {
+  local &total : i32;
+  local &f : lambda_23_12;
+
+  #entry [start]:
+    var_begin &total : i32 !22:7
+    store &total <- 0 : i32 !22:15
+    var_begin &f : lambda_23_12 !23:8
+    store &f <- closure lambda_23_12::operator__<_ZZ20capture_by_referenceiENK3$_0clEi>(ref &total <- &total : *i32) : lambda_23_12 !23:12
+    %n0 = load &f : lambda_23_12 !24:4
+    %n1 = load &seed : i32 !24:5
+    call [indirect] %n0(%n1 : i32) : i32 !24:4
+    %n2 = load &total : i32 !25:10
+    ret %n2
+}
+
+define lambda_23_12::operator__<_ZZ20capture_by_referenceiENK3$_0clEi>(&a : i32) : i32 !23:12 {
+  capture &total : *i32;
+
+  #entry [start]:
+    %n0 = load &total : *i32 !23:30
+    %n1 = load &total : *i32 !23:38
+    %n2 = load %n1 : i32 !23:38
+    %n3 = load &a : i32 !23:46
+    store %n0 <- %n2 + %n3 : i32 !23:30
+    %n4 = load &total : *i32 !23:56
+    %n5 = load %n4 : i32 !23:56
+    ret %n5
+}
+
+define mixed_captures<_Z14mixed_capturesii>(&a : i32, &b : i32) : i32 !28:5 {
+  local &sum : i32;
+  local &f : lambda_30_12;
+
+  #entry [start]:
+    var_begin &sum : i32 !29:7
+    store &sum <- 0 : i32 !29:13
+    var_begin &f : lambda_30_12 !30:8
+    %n0 = load &a : i32 !30:13
+    store &f <- closure lambda_30_12::operator__<_ZZ14mixed_capturesiiENK3$_0clEi>(&a <- %n0 : i32, ref &sum <- &sum : *i32) : lambda_30_12 !30:12
+    %n1 = load &f : lambda_30_12 !31:4
+    %n2 = load &b : i32 !31:5
+    call [indirect] %n1(%n2 : i32) : i32 !31:4
+    %n3 = load &f : lambda_30_12 !32:4
+    %n4 = load &b : i32 !32:5
+    call [indirect] %n3(%n4 : i32) : i32 !32:4
+    %n5 = load &sum : i32 !33:10
+    ret %n5
+}
+
+define lambda_30_12::operator__<_ZZ14mixed_capturesiiENK3$_0clEi>(&x : i32) : i32 !30:12 {
+  capture &a : i32;
+  capture &sum : *i32;
+
+  #entry [start]:
+    %n0 = load &sum : *i32 !30:31
+    %n1 = load &sum : *i32 !30:37
+    %n2 = load %n1 : i32 !30:37
+    %n3 = load &a : i32 !30:43
+    %n4 = load &x : i32 !30:47
+    store %n0 <- %n2 + %n3 + %n4 : i32 !30:31
+    %n5 = load &sum : *i32 !30:57
+    %n6 = load %n5 : i32 !30:57
+    ret %n6
+}
+
+define Box::scaled<_ZN3Box6scaledEi>(&this : *Box, &k : i32) : i32 !40:7 {
+  local &f : lambda_41_14;
+
+  #entry [start]:
+    var_begin &f : lambda_41_14 !41:10
+    %n0 = load &this : *Box !41:14
+    %n1 = load &k : i32 !41:21
+    store &f <- closure lambda_41_14::operator__<_ZZN3Box6scaledEiENKUliE_clEi>(&this <- %n0 : *Box, &k <- %n1 : i32) : lambda_41_14 !41:14
+    %n2 = load &f : lambda_41_14 !42:13
+    %n3 = call [indirect] %n2(1 : i32) : i32 !42:13
+    ret %n3
+}
+
+define lambda_41_14::operator__<_ZZN3Box6scaledEiENKUliE_clEi>(&x : i32) : i32 !41:14 {
+  capture &this : *Box;
+  capture &k : i32;
+
+  #entry [start]:
+    %n0 = load &this : *Box !41:40
+    %n1 = load %n0.Box.value : i32 !41:40
+    %n2 = load &k : i32 !41:48
+    %n3 = load &x : i32 !41:52
+    ret %n1 * %n2 + %n3
+}
+
+define nested<_Z6nestedi>(&seed : i32) : i32 !47:5 {
+  local &outer : lambda_48_16;
+
+  #entry [start]:
+    var_begin &outer : lambda_48_16 !48:8
+    %n0 = load &seed : i32 !48:17
+    store &outer <- closure lambda_48_16::operator__<_ZZ6nestediENK3$_0clEi>(&seed <- %n0 : i32) : lambda_48_16 !48:16
+    %n1 = load &outer : lambda_48_16 !52:15
+    %n2 = call [indirect] %n1(2 : i32) : i32 !52:15
+    ret %n2
+}
+
+define lambda_48_16::operator__<_ZZ6nestediENK3$_0clEi>(&a : i32) : i32 !48:16 {
+  local &inner : lambda_49_18;
+  capture &seed : i32;
+
+  #entry [start]:
+    var_begin &inner : lambda_49_18 !49:10
+    %n0 = load &a : i32 !49:19
+    store &inner <- closure lambda_49_18::operator__<_ZZZ6nestediENK3$_0clEiENKUliE_clEi>(&a <- %n0 : i32) : lambda_49_18 !49:18
+    %n1 = load &inner : lambda_49_18 !50:17
+    %n2 = load &seed : i32 !50:18
+    %n3 = call [indirect] %n1(%n2 : i32) : i32 !50:17
+    ret %n3
+}
+
+define lambda_49_18::operator__<_ZZZ6nestediENK3$_0clEiENKUliE_clEi>(&b : i32) : i32 !49:18 {
+  capture &a : i32;
+
+  #entry [start]:
+    %n0 = load &a : i32 !49:38
+    %n1 = load &b : i32 !49:42
+    ret %n0 + %n1
+}
+
+define discarded_result<_Z16discarded_resulti>(&n : i32) : i32 !56:5 {
+  local &total : i32;
+  local &bump : lambda_58_15;
+
+  #entry [start]:
+    var_begin &total : i32 !57:7
+    store &total <- 0 : i32 !57:15
+    var_begin &bump : lambda_58_15 !58:8
+    store &bump <- closure lambda_58_15::operator__<_ZZ16discarded_resultiENK3$_0clEi>(ref &total <- &total : *i32) : lambda_58_15 !58:15
+    %n0 = load &bump : lambda_58_15 !59:7
+    %n1 = load &n : i32 !59:8
+    call [indirect] %n0(%n1 : i32) : i32 !59:7
+    %n2 = load &total : i32 !60:10
+    ret %n2
+}
+
+define lambda_58_15::operator__<_ZZ16discarded_resultiENK3$_0clEi>(&a : i32) : i32 !58:15 {
+  capture &total : *i32;
+
+  #entry [start]:
+    %n0 = load &total : *i32 !58:33
+    %n1 = load &total : *i32 !58:41
+    %n2 = load %n1 : i32 !58:41
+    %n3 = load &a : i32 !58:49
+    store %n0 <- %n2 + %n3 : i32 !58:33
+    %n4 = load &total : *i32 !58:59
+    %n5 = load %n4 : i32 !58:59
+    ret %n5
+}

@@ -13,6 +13,20 @@ using namespace clang;
 
 namespace qed {
 
+/// Replace anything outside the IR's identifier alphabet. Operator names
+/// (`operator()`, `operator[]`) and some manglings contain characters the
+/// grammar does not admit; the mangled disambiguator keeps the result unique,
+/// so a lossy but stable substitution is enough.
+static std::string sanitize(llvm::StringRef Text) {
+  std::string Out;
+  Out.reserve(Text.size());
+  for (char C : Text) {
+    bool Ok = isalnum(static_cast<unsigned char>(C)) || C == '_' || C == '$';
+    Out += Ok ? C : '_';
+  }
+  return Out;
+}
+
 std::string TypeLowering::recordName(const RecordDecl *RD) {
   if (!RD)
     return {};
@@ -20,6 +34,15 @@ std::string TypeLowering::recordName(const RecordDecl *RD) {
     return TD->getName().str();
   if (!RD->getName().empty())
     return RD->getName().str();
+
+  // A lambda's closure class is unnamed. Name it for where it was written,
+  // which is also how it reads best in a report.
+  if (const auto *CXX = dyn_cast<CXXRecordDecl>(RD); CXX && CXX->isLambda()) {
+    auto Loc = Ctx.getSourceManager().getPresumedLoc(RD->getLocation());
+    if (Loc.isValid())
+      return "lambda_" + std::to_string(Loc.getLine()) + "_" +
+             std::to_string(Loc.getColumn());
+  }
 
   // Anonymous. Derive something stable from the location so two translation
   // units that include the same header agree.
@@ -45,7 +68,8 @@ std::string TypeLowering::procName(const FunctionDecl *FD) {
     return Name;
 
   std::string Class = methodClass(FD);
-  std::string Qualified = Class.empty() ? Name : Class + "::" + Name;
+  std::string Qualified =
+      Class.empty() ? sanitize(Name) : sanitize(Class) + "::" + sanitize(Name);
 
   if (!Mangler)
     Mangler.reset(ItaniumMangleContext::create(Ctx, Ctx.getDiagnostics()));

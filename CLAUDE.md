@@ -11,11 +11,12 @@ engine in between.
 This document is the standing reference for what QED is and the rules that keep
 it coherent. Read it before making structural changes.
 
-Two companion documents go deeper: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
-on how the pieces interlock and what crosses each boundary, and
+Three companion documents go deeper: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+on how the pieces interlock and what crosses each boundary,
 [`docs/LATTICES.md`](docs/LATTICES.md) on how a lattice domain is set up over a
-program — concretization, may versus must, widening, and the weak topological
-order.
+program, and [`docs/FIXPOINT.md`](docs/FIXPOINT.md) on the iteration engine
+itself — the weak topological ordering, component stabilization, and where
+widening and narrowing apply.
 
 ---
 

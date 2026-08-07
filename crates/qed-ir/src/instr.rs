@@ -111,8 +111,14 @@ pub enum Instr {
     },
     /// Invoke `callee`. The callee is an expression, so direct calls, function
     /// pointers, virtual dispatch, and closures are all one construct.
+    ///
+    /// `ret_ty` is the callee's return type and is recorded even when `ret` is
+    /// `None`. Discarding a result does not make the call `void`, and a checker
+    /// that needs the signature should not have to go looking for the callee to
+    /// find it.
     Call {
-        ret: Option<(Ident, Ty)>,
+        ret: Option<Ident>,
+        ret_ty: Ty,
         callee: Exp,
         args: Vec<(Exp, Ty)>,
         flags: CallFlags,
@@ -136,7 +142,7 @@ impl Instr {
     pub fn defines(&self) -> Option<Ident> {
         match self {
             Instr::Load { id, .. } => Some(*id),
-            Instr::Call { ret: Some((id, _)), .. } => Some(*id),
+            Instr::Call { ret: Some(id), .. } => Some(*id),
             _ => None,
         }
     }

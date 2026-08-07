@@ -169,8 +169,12 @@ private:
       std::string Text = Functions.lower(FD);
       if (!Text.empty()) {
         Out << "\n" << Text;
+        emitPendingLambdas();
         return;
       }
+      // A lambda met before the body was abandoned still has a call operator
+      // worth emitting; drop it rather than emitting half a closure.
+      Functions.takePendingLambdas();
       // Honest fallback: a procedure with no body says "this module does not
       // know what this does", which is exactly the situation.
       Out << "\n// " << FD->getNameAsString() << ": " << Functions.failureReason()
@@ -179,6 +183,32 @@ private:
                    << Functions.failureReason() << "\n";
     }
     emitDeclaration(FD);
+  }
+
+  /// A lambda's call operator is a procedure in its own right, but it is a
+  /// method of a class declared *inside* a function body, so nothing at the
+  /// translation-unit level would ever reach it.
+  void emitPendingLambdas() {
+    auto pending = Functions.takePendingLambdas();
+    while (!pending.empty()) {
+      std::vector<const CXXRecordDecl *> next;
+      for (const CXXRecordDecl *Lambda : pending) {
+        if (!Emitted.insert(Lambda).second)
+          continue;
+        std::string Text = Functions.lowerCallOperator(Lambda);
+        if (Text.empty()) {
+          llvm::errs() << "qed: dropping a lambda body: "
+                       << Functions.failureReason() << "\n";
+          Functions.takePendingLambdas();
+          continue;
+        }
+        Out << "\n" << Text;
+        // A lambda nested inside another lambda's body.
+        for (const CXXRecordDecl *Inner : Functions.takePendingLambdas())
+          next.push_back(Inner);
+      }
+      pending = std::move(next);
+    }
   }
 
   void emitDeclaration(FunctionDecl *FD) {
@@ -226,6 +256,7 @@ private:
   TypeLowering Types;
   FunctionLowering Functions;
   std::set<std::string> Declared;
+  std::set<const CXXRecordDecl *> Emitted;
 };
 
 class QedConsumer : public ASTConsumer {

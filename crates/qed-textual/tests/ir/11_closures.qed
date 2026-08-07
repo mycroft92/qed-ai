@@ -1,0 +1,35 @@
+.language = cpp
+
+type Adder {
+  base : i32;
+  method Adder::apply;
+}
+
+declare invoke(&f : *Adder, &x : i32) : i32
+
+define Adder::apply(&base : i32, &x : i32) : i32 {
+  capture &captured_base : i32;
+  capture &captured_total : *i32;
+
+  #entry [start]:
+    %n0 = load &captured_base : i32
+    %n1 = load &x : i32
+    %n2 = load &captured_total : *i32
+    %n3 = load %n2 : i32
+    ret %n0 + %n1 + %n3
+}
+
+define make(&seed : i32) : i32 {
+  local &total : i32;
+  local &f : *Adder;
+
+  #entry [start]:
+    var_begin &total : i32
+    store &total <- 0 : i32
+    %n0 = load &seed : i32
+    store &f <- closure Adder::apply(&captured_base <- %n0 : i32, ref &captured_total <- &total : *i32) : *Adder
+    %n1 = load &f : *Adder
+    %n2 = call [indirect] %n1(1 : i32) : i32
+    exit_scope &total
+    ret %n2
+}

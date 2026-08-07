@@ -146,6 +146,65 @@ impl fmt::Display for BinOp {
     }
 }
 
+/// How a closure took hold of a variable.
+///
+/// Not recoverable from the captured expression alone, and load-bearing for
+/// anything reasoning about lifetime: a lambda that captures a local **by
+/// reference** and outlives its enclosing scope is a dangling read, while the
+/// same lambda capturing by value is fine.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum CaptureMode {
+    /// The closure holds a copy. `[x]` in C++.
+    #[default]
+    ByValue,
+    /// The closure holds the address, and the original must outlive it.
+    /// `[&x]` in C++.
+    ByReference,
+}
+
+impl CaptureMode {
+    pub fn is_by_reference(self) -> bool {
+        matches!(self, CaptureMode::ByReference)
+    }
+}
+
+/// One binding in a closure's environment.
+///
+/// `pvar` names the binding *inside* the closure body, so the association is
+/// explicit rather than positional — a frontend cannot silently misalign a
+/// closure's captures against its callee's declarations.
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct Captured {
+    /// The value (or, for a by-reference capture, the address) supplied where
+    /// the closure was created.
+    pub exp: Exp,
+    /// The variable this binds in the closure body. Its kind is
+    /// [`PvarKind::Captured`](crate::PvarKind::Captured).
+    pub pvar: Pvar,
+    pub ty: Ty,
+    pub mode: CaptureMode,
+}
+
+impl Captured {
+    pub fn by_value(pvar: Pvar, ty: Ty, exp: Exp) -> Captured {
+        Captured {
+            exp,
+            pvar,
+            ty,
+            mode: CaptureMode::ByValue,
+        }
+    }
+
+    pub fn by_reference(pvar: Pvar, ty: Ty, exp: Exp) -> Captured {
+        Captured {
+            exp,
+            pvar,
+            ty,
+            mode: CaptureMode::ByReference,
+        }
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Exp {
     /// The value of an SSA temporary.
@@ -162,10 +221,12 @@ pub enum Exp {
     Lindex(Box<Exp>, Box<Exp>),
     /// `sizeof(T)`, or `sizeof(T, n)` for a dynamically sized allocation.
     Sizeof { ty: Ty, dynamic_len: Option<Box<Exp>> },
-    /// A closure over `captured`, invoking `name`.
+    /// A closure: the procedure `name` together with the environment it
+    /// carries. Calling it is an ordinary [`Call`](crate::Instr::Call) whose
+    /// callee expression evaluates to this.
     Closure {
         name: Procname,
-        captured: Vec<Exp>,
+        captured: Vec<Captured>,
     },
     /// An exception value in flight.
     Exn(Box<Exp>),
@@ -251,8 +312,8 @@ impl Exp {
                 }
             }
             Exp::Closure { captured, .. } => {
-                for exp in captured {
-                    exp.visit(f);
+                for capture in captured {
+                    capture.exp.visit(f);
                 }
             }
         }

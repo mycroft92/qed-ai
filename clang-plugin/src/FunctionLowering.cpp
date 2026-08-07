@@ -7,6 +7,7 @@
 #include "clang/AST/ExprCXX.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/OperationKinds.h"
+#include "clang/Basic/OperatorKinds.h"
 #include "clang/Basic/SourceManager.h"
 #include "llvm/ADT/SmallString.h"
 
@@ -525,22 +526,47 @@ std::string FunctionLowering::lvalue(const Expr *E) {
     return "0";
   E = E->IgnoreParens();
 
+  // Some implicit casts preserve the lvalue rather than reading it: adding
+  // `const`, or adjusting a receiver to a base subobject. The address is
+  // unchanged, so look through them.
+  if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E)) {
+    switch (Cast->getCastKind()) {
+    case CK_NoOp:
+    case CK_DerivedToBase:
+    case CK_UncheckedDerivedToBase:
+      return lvalue(Cast->getSubExpr());
+    default:
+      break;
+    }
+  }
+
   if (const auto *Ref = dyn_cast<DeclRefExpr>(E)) {
     const auto *VD = dyn_cast<VarDecl>(Ref->getDecl());
     if (!VD) {
       fail("reference to a non-variable declaration in an lvalue");
       return "0";
     }
-    std::string Slot = VD->hasGlobalStorage() ? "@" + VD->getName().str()
-                                              : "&" + varName(VD);
-    if (!VD->getType()->isReferenceType())
+    // Inside a lambda body a use of a captured variable names the *capture*,
+    // not the original local — which lives in another procedure entirely.
+    const CaptureBinding *Captured = capturedBinding(VD);
+    std::string Slot = Captured        ? "&" + Captured->Name
+                       : VD->hasGlobalStorage() ? "@" + VD->getName().str()
+                                                : "&" + varName(VD);
+    // A by-reference capture holds an address, exactly like a reference
+    // variable, so its lvalue is one dereference further in than its slot.
+    bool Indirect =
+        VD->getType()->isReferenceType() || (Captured && Captured->ByRef);
+    if (!Indirect)
       return Slot;
 
     // A reference variable *holds* an address, so its lvalue is what it points
     // at, one dereference further in than the variable's own slot.
-    std::string Ty = Types.lower(VD->getType());
+    QualType SlotTy = VD->getType();
+    if (Captured && Captured->ByRef)
+      SlotTy = Ctx.getPointerType(SlotTy.getNonReferenceType());
+    std::string Ty = Types.lower(SlotTy);
     if (Ty.empty()) {
-      fail("unsupported reference type: " + VD->getType().getAsString());
+      fail("unsupported reference type: " + SlotTy.getAsString());
       return "0";
     }
     std::string Result = fresh();
@@ -582,6 +608,116 @@ std::string FunctionLowering::valueFor(const Expr *E, QualType Target) {
   return Target->isReferenceType() ? lvalue(E) : rvalue(E);
 }
 
+/// The type of the receiver a lambda captured with `[this]`, taken from the
+/// closure class's capture field rather than from the call operator — whose own
+/// `this` is the closure object.
+static QualType enclosingThisType(const CXXRecordDecl *Lambda) {
+  llvm::DenseMap<const ValueDecl *, FieldDecl *> Fields;
+  FieldDecl *ThisField = nullptr;
+  Lambda->getCaptureFields(Fields, ThisField);
+  return ThisField ? ThisField->getType() : QualType();
+}
+
+const FunctionLowering::CaptureBinding *
+FunctionLowering::capturedBinding(const VarDecl *VD) const {
+  auto It = Captures.find(VD);
+  return It == Captures.end() ? nullptr : &It->second;
+}
+
+/// A lambda is lowered to the IR's own closure form rather than to the closure
+/// *class* Clang models it with.
+///
+/// The structural lowering — a record with a field per capture, plus an
+/// `operator()` method — would be faithful to C++ and useless: it needs object
+/// construction (which this frontend refuses) and it throws away the fact that
+/// the thing is a closure, which is what a checker reasoning about captured
+/// lifetimes needs. The first-class form keeps that, and is what ObjC blocks
+/// and Hack closures will lower to as well.
+std::string FunctionLowering::lambda(const LambdaExpr *E) {
+  const CXXRecordDecl *Class = E->getLambdaClass();
+  const CXXMethodDecl *Op = E->getCallOperator();
+  if (!Class || !Op) {
+    fail("unsupported lambda");
+    return "0";
+  }
+  if (Op->isTemplated() || Op->getDescribedFunctionTemplate()) {
+    fail("generic lambdas are not modelled");
+    return "0";
+  }
+
+  std::string Text = "closure " + Types.procName(Op) + "(";
+  bool First = true;
+  auto Init = E->capture_init_begin();
+  for (auto Capture = E->capture_begin(); Capture != E->capture_end();
+       ++Capture, ++Init) {
+    if (Capture->capturesVLAType()) {
+      fail("a lambda capturing a variable-length array type");
+      return "0";
+    }
+
+    std::string Name;
+    QualType CapturedTy;
+    bool ByRef = Capture->getCaptureKind() == LCK_ByRef;
+
+    if (Capture->capturesThis()) {
+      // `[this]` binds the *enclosing* receiver — not the closure object, which
+      // is what `Op->getThisType()` would give. The capture field carries the
+      // right type.
+      Name = "this";
+      CapturedTy = enclosingThisType(Class);
+      if (CapturedTy.isNull()) {
+        fail("a lambda capturing `this` outside a method");
+        return "0";
+      }
+      ByRef = false;
+    } else if (Capture->capturesVariable()) {
+      const auto *VD = dyn_cast<VarDecl>(Capture->getCapturedVar());
+      if (!VD) {
+        fail("unsupported lambda capture");
+        return "0";
+      }
+      Name = VD->getName().str();
+      CapturedTy = VD->getType();
+      // A by-reference capture holds the address, so the binding's type is a
+      // pointer even though the source names the value.
+      if (ByRef)
+        CapturedTy = Ctx.getPointerType(CapturedTy.getNonReferenceType());
+    } else {
+      fail("unsupported lambda capture kind");
+      return "0";
+    }
+
+    std::string Ty = Types.lower(CapturedTy);
+    if (Ty.empty()) {
+      fail("unsupported captured type: " + CapturedTy.getAsString());
+      return "0";
+    }
+
+    // The initializer is evaluated in the *enclosing* scope, where the captured
+    // variable is still an ordinary local.
+    std::string Value;
+    if (Capture->capturesThis()) {
+      Value = fresh();
+      emit(Value + " = load &this : " + Ty + locOf(E->getBeginLoc()));
+    } else if (ByRef) {
+      Value = lvalue(*Init);
+    } else {
+      Value = rvalue(*Init);
+    }
+    if (failed())
+      return "0";
+
+    if (!First)
+      Text += ", ";
+    First = false;
+    Text += std::string(ByRef ? "ref " : "") + "&" + Name + " <- " + Value +
+            " : " + Ty;
+  }
+
+  PendingLambdas.push_back(Class);
+  return Text + ")";
+}
+
 std::string FunctionLowering::call(const CallExpr *E, bool WantValue) {
   const FunctionDecl *Callee = E->getDirectCallee();
 
@@ -589,6 +725,45 @@ std::string FunctionLowering::call(const CallExpr *E, bool WantValue) {
   bool Indirect = false;
   bool Virtual = false;
   std::string Args;
+
+  // Invoking a closure — `f(1)` where `f` holds a lambda — reaches Clang as
+  // `operator()`. In the IR it is an indirect call through the closure value,
+  // which is what lets a domain that tracked the closure resolve the target.
+  if (const auto *OpCall = dyn_cast<CXXOperatorCallExpr>(E);
+      OpCall && OpCall->getOperator() == OO_Call) {
+    const Expr *Receiver = OpCall->getArg(0);
+    std::string Slot = lvalue(Receiver);
+    std::string SlotTy = typeOf(Receiver);
+    if (failed())
+      return "0";
+    std::string Loaded = fresh();
+    emit(Loaded + " = load " + Slot + " : " + SlotTy + locOf(E->getBeginLoc()));
+
+    std::string Args;
+    for (unsigned I = 1; I < OpCall->getNumArgs(); ++I) {
+      const Expr *Arg = OpCall->getArg(I);
+      std::string Value = rvalue(Arg);
+      std::string Ty = typeOf(Arg);
+      if (failed())
+        return "0";
+      if (!Args.empty())
+        Args += ", ";
+      Args += Value + " : " + Ty;
+    }
+    std::string RetTy = typeOf(E);
+    if (failed())
+      return "0";
+
+    if (!WantValue || E->getType()->isVoidType()) {
+      emit("call [indirect] " + Loaded + "(" + Args + ") : " + RetTy +
+           locOf(E->getBeginLoc()));
+      return "0";
+    }
+    std::string Result = fresh();
+    emit(Result + " = call [indirect] " + Loaded + "(" + Args + ") : " + RetTy +
+         locOf(E->getBeginLoc()));
+    return Result;
+  }
 
   // A method call passes the receiver as an explicit first argument, so the
   // IR has one call form rather than two.
@@ -878,6 +1053,19 @@ std::string FunctionLowering::rvalue(const Expr *E) {
   if (const auto *Call = dyn_cast<CallExpr>(E))
     return call(Call, /*WantValue=*/true);
 
+  if (const auto *Cleanups = dyn_cast<ExprWithCleanups>(E)) {
+    // Objects needing cleanup mean destructors run here, and this frontend does
+    // not model object lifetime. Refusing is what keeps the omission visible.
+    if (Cleanups->getNumObjects() != 0) {
+      fail("an expression whose temporaries need destruction");
+      return "0";
+    }
+    return rvalue(Cleanups->getSubExpr());
+  }
+
+  if (const auto *Lambda = dyn_cast<LambdaExpr>(E))
+    return lambda(Lambda);
+
   if (isa<BinaryConditionalOperator>(E)) {
     fail("the GNU `?:` shorthand is not modelled");
     return "0";
@@ -998,9 +1186,69 @@ std::string FunctionLowering::rvalue(const Expr *E) {
   return "0";
 }
 
+/// Lower a lambda's call operator as a procedure whose environment is declared
+/// with `capture`.
+///
+/// Clang's AST is convenient here: inside a lambda body a use of a captured
+/// variable is still a `DeclRefExpr` to the *original* `VarDecl` — the rewrite
+/// to a member access only happens in CodeGen. So binding the captures is a
+/// matter of noting which `VarDecl`s they are, and `lvalue` does the rest.
+std::string FunctionLowering::lowerCallOperator(const CXXRecordDecl *Lambda) {
+  const CXXMethodDecl *Op = Lambda->getLambdaCallOperator();
+  if (!Op || !Op->hasBody())
+    return {};
+
+  // Collect the bindings before lowering, so uses inside the body resolve.
+  std::map<const VarDecl *, CaptureBinding> Bindings;
+  std::vector<std::pair<std::string, std::string>> Declarations;
+  bool CapturesThis = false;
+
+  for (const LambdaCapture &Capture : Lambda->captures()) {
+    if (Capture.capturesThis()) {
+      CapturesThis = true;
+      std::string Ty = Types.lower(enclosingThisType(Lambda));
+      if (Ty.empty())
+        return {};
+      Declarations.emplace_back("this", Ty);
+      continue;
+    }
+    if (!Capture.capturesVariable())
+      return {};
+    const auto *VD = dyn_cast<VarDecl>(Capture.getCapturedVar());
+    if (!VD)
+      return {};
+
+    bool ByRef = Capture.getCaptureKind() == LCK_ByRef;
+    QualType SlotTy = VD->getType();
+    if (ByRef)
+      SlotTy = Ctx.getPointerType(SlotTy.getNonReferenceType());
+    std::string Ty = Types.lower(SlotTy);
+    if (Ty.empty())
+      return {};
+
+    std::string Name = VD->getName().str();
+    Bindings[VD] = CaptureBinding{Name, ByRef};
+    Declarations.emplace_back(Name, Ty);
+  }
+
+  // Always: a lambda's state is its captures, so the closure object is never
+  // an implicit formal. `CapturesThis` only says whether one of those captures
+  // happens to be the *enclosing* receiver.
+  (void)CapturesThis;
+  return lowerWithCaptures(Op, Bindings, Declarations, /*SuppressThis=*/true);
+}
+
 // --------------------------------------------------------------------- driver
 
 std::string FunctionLowering::lower(const FunctionDecl *FD) {
+  return lowerWithCaptures(FD, {}, {}, /*SuppressThis=*/false);
+}
+
+std::string FunctionLowering::lowerWithCaptures(
+    const FunctionDecl *FD,
+    const std::map<const clang::VarDecl *, CaptureBinding> &Bindings,
+    const std::vector<std::pair<std::string, std::string>> &CaptureDecls,
+    bool SuppressThis) {
   Failure.clear();
   NextTemp = NextLabel = 0;
   Nodes.clear();
@@ -1009,6 +1257,11 @@ std::string FunctionLowering::lower(const FunctionDecl *FD) {
   VarNames.clear();
   NameUses.clear();
   Loops.clear();
+  LabelNodes.clear();
+  Captures = Bindings;
+  Captured = CaptureDecls;
+  for (const auto &Decl : CaptureDecls)
+    NameUses[Decl.first] = 1;
 
   if (isa<CXXConstructorDecl>(FD) || isa<CXXDestructorDecl>(FD)) {
     fail("constructors and destructors are not modelled");
@@ -1028,7 +1281,8 @@ std::string FunctionLowering::lower(const FunctionDecl *FD) {
   std::string Formals;
   // A method's receiver is an ordinary formal named `this`, so the rest of the
   // lowering never has to know it is looking at a method.
-  if (const auto *Method = dyn_cast<CXXMethodDecl>(FD)) {
+  if (const auto *Method = dyn_cast<CXXMethodDecl>(FD);
+      Method && !SuppressThis) {
     if (Method->isStatic()) {
       fail("static member functions are not modelled");
       return {};
@@ -1073,7 +1327,9 @@ std::string FunctionLowering::lower(const FunctionDecl *FD) {
       << locOf(FD->getLocation()) << " {\n";
   for (const auto &Local : Locals)
     Out << "  local &" << Local.first << " : " << Local.second << ";\n";
-  if (!Locals.empty())
+  for (const auto &Capture : Captured)
+    Out << "  capture &" << Capture.first << " : " << Capture.second << ";\n";
+  if (!Locals.empty() || !Captured.empty())
     Out << "\n";
 
   for (size_t I = 0; I < Nodes.size(); ++I) {

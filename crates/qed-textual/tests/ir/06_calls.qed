@@ -22,6 +22,6 @@ define maker(&seed : i32) : i32 {
   #entry [start]:
     %n0 = load &seed : i32
     %n1 = call run(fun run : fn(i32) -> i32) : i32
-    %n2 = call run(closure maker(%n0, null) : fn(i32) -> i32) : i32
+    %n2 = call run(closure maker(&seed <- %n0 : i32, ref &slot <- null : *i8) : fn(i32) -> i32) : i32
     ret %n1 + %n2
 }

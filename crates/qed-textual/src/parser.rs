@@ -3,7 +3,7 @@
 use crate::error::{ParseError, Pos};
 use crate::lexer::{Tok, Token, tokenize};
 use qed_ir::cfg::{JumpTarget, Node, NodeId, NodeKind, ProcAttributes, Procdesc, Terminator};
-use qed_ir::exp::{BinOp, Const, Exp, FloatBits, UnOp};
+use qed_ir::exp::{BinOp, CaptureMode, Captured, Const, Exp, FloatBits, UnOp};
 use qed_ir::instr::{CallFlags, Instr, Metadata, PruneKind};
 use qed_ir::name::{
     Annotation, Fieldname, Ident, Language, Procname, Pvar, PvarKind, TypeName,
@@ -567,9 +567,9 @@ impl Parser {
         let ret_ty = self.ty()?;
         let loc = self.optional_loc()?;
 
-        let ret = ret_id.map(|id| (id, ret_ty));
         Ok(Instr::Call {
-            ret,
+            ret: ret_id,
+            ret_ty,
             callee,
             args,
             flags,
@@ -724,6 +724,32 @@ impl Parser {
             });
         }
         Ok(Procdesc::new(attrs, nodes))
+    }
+
+    /// One binding in a closure's environment: `[ref] &name <- <exp> : <ty>`.
+    fn capture(&mut self) -> Result<Captured> {
+        let mode = if self.eat_word("ref") {
+            CaptureMode::ByReference
+        } else {
+            CaptureMode::ByValue
+        };
+        let Tok::Amp(name) = self.bump() else {
+            self.at -= 1;
+            return self.error("a capture binds a variable written `&name`");
+        };
+        // The binding belongs to the closure body, so its kind is fixed
+        // regardless of what the *enclosing* procedure calls that name.
+        let pvar = Pvar::new(name, PvarKind::Captured);
+        self.expect(Tok::LArrow)?;
+        let exp = self.exp()?;
+        self.expect(Tok::Colon)?;
+        let ty = self.ty()?;
+        Ok(Captured {
+            exp,
+            pvar,
+            ty,
+            mode,
+        })
     }
 
     // ---- types -------------------------------------------------------------
@@ -913,7 +939,7 @@ impl Parser {
                     self.expect(Tok::LParen)?;
                     let mut captured = Vec::new();
                     while !self.eat(&Tok::RParen) {
-                        captured.push(self.exp()?);
+                        captured.push(self.capture()?);
                         if !self.eat(&Tok::Comma) {
                             self.expect(Tok::RParen)?;
                             break;
