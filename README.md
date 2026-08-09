@@ -101,11 +101,22 @@ qed analyze build/foo.qed
 
 That is the whole pipeline. Everything else is options.
 
-### Try it on the bundled fixtures
+### Or use the scripts
+
+[`scripts/`](scripts) wraps both steps and finds the plugin, Clang, and the
+binary for you. [`tests/`](tests) holds C programs that each say at the top
+what they expect.
 
 ```bash
-./clang-plugin/smoke.sh                 # list the deliberately-buggy fixtures
-./clang-plugin/smoke.sh null_deref      # compile one and print its IR
+./scripts/run.sh --list                 # what is available
+./scripts/run.sh dead_stores            # expect six findings
+./scripts/run.sh aliasing               # expect none
+./scripts/run.sh aliasing --show-ir     # print the IR first
+
+./scripts/trace.sh aliasing read_through_alias   # watch the live sets
+./scripts/incremental.sh                         # the incremental demo
+
+./clang-plugin/smoke.sh                 # the deliberately-buggy fixtures
 ```
 
 ---

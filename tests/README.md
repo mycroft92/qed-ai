@@ -1,0 +1,92 @@
+# tests/
+
+C and C++ programs to run the analyzer against by hand. Every file says at the
+top what it expects, so a surprise is a real signal.
+
+```bash
+./scripts/run.sh --list
+./scripts/run.sh aliasing
+```
+
+> These are **not** part of `cargo test`. The automated suites live elsewhere:
+> checker behaviour is pinned in `crates/qed-checkers/tests/` as textual IR (so
+> it does not move when the frontend changes), frontend lowering is pinned by
+> the goldens in `clang-plugin/tests/`, and the end-to-end incremental run is
+> `crates/qed-cli/tests/incremental.rs`. These files are for looking at.
+
+| File | Expects |
+|---|---|
+| `aliasing.c` | **No findings.** Stores that look dead and are not, because the value is read back through a pointer. |
+| `dead_stores.c` | **Six dead stores.** Nothing here has its address taken, so the checker reasons exactly. |
+| `null_deref.c` | **Two null dereferences** — one local, one only visible across a call. Four near-misses that must stay silent. |
+| `incremental/` | Three files for `scripts/incremental.sh`; see below. |
+
+## Why the first two are a pair
+
+`aliasing.c` and `dead_stores.c` are the same question from both sides, and
+between them they pin the escape handling in liveness.
+
+A dead-store checker is only useful if it is quiet on correct code. Every
+function in `aliasing.c` contains a store a naive reading calls dead:
+
+```c
+int read_through_alias(void) {
+  int x;
+  int *p = &x;
+  x = 5;        // looks dead
+  return *p;    // ...but this reads it
+}
+```
+
+The read at `return *p` lowers to `%n1 = load %n0` — it mentions no variable at
+all. The checker only gets this right because `alias_read` treats any read
+through a pointer as a read of every address-taken variable. Watch it happen:
+
+```bash
+./scripts/trace.sh aliasing read_through_alias
+```
+
+`dead_stores.c` is the other half: no address is ever taken, so the analysis is
+exact and every store below really is discarded. If a change makes the checker
+quieter, that file catches it; if it makes it noisier, `aliasing.c` does.
+
+## null_deref.c
+
+The interprocedural case is the point:
+
+```c
+int *get_default(void) { return 0; }              // always null
+int  read_default(void) { int *p = get_default(); return *p; }   // reported
+```
+
+Neither procedure is wrong alone. The bug exists only in the composition, which
+is what summaries are for. The near-misses matter as much: a callee that
+*might* return null, a pointer reassigned before the dereference, and a null on
+one branch only are all left alone, because "may be null" is not "is null".
+
+## incremental/
+
+Three files, one of which changes:
+
+| File | Role |
+|---|---|
+| `config_v1.c` | `get_config()` returns null — the bug |
+| `config_v2.c` | the fixed version |
+| `reader.c` | dereferences the result; **byte-identical across both runs** |
+| `util.c` | unrelated; must be reused from the cache, not re-analyzed |
+
+```bash
+./scripts/incremental.sh
+```
+
+The finding is in `reader.c`, and it clears when `config.c` is fixed — without
+`reader.c` changing a character. That is a changed summary propagating to its
+caller, and it is why an incremental run reports on the *re-analyzed* set
+rather than on changed files.
+
+## Adding a case
+
+Put the expectation in a comment at the top, one behaviour per function, and
+name the function after what it demonstrates. If a case is worth keeping
+honest, add it to `crates/qed-checkers/tests/` as textual IR too — that version
+is the one that will not drift when the frontend changes how it lowers a loop.
