@@ -29,6 +29,7 @@ clang-plugin/tests/scopes.c:15:19: warning: the value stored in `scratch` is nev
 
 - [Install](#install)
 - [Quick start](#quick-start)
+- [Analyzing a whole build](#analyzing-a-whole-build)
 - [The two workflows](#the-two-workflows)
 - [Command reference](#command-reference)
 - [Understanding a finding](#understanding-a-finding)
@@ -36,6 +37,7 @@ clang-plugin/tests/scopes.c:15:19: warning: the value stored in `scratch` is nev
 - [Logging and debugging](#logging-and-debugging)
 - [Writing your own checker](#writing-your-own-checker)
 - [How it works](#how-it-works)
+- [Coverage: what the analyzer could not see](#coverage-what-the-analyzer-could-not-see)
 - [Where this is going](#where-this-is-going)
 - [License](#license)
 
@@ -109,7 +111,9 @@ For C++, add `-x c++ -std=c++17`. Use `out=-` to write to stdout instead.
 qed analyze build/foo.qed
 ```
 
-That is the whole pipeline. Everything else is options.
+That is the whole pipeline for one file. For a real project, describe the build
+once and let QED drive both steps — see
+[Analyzing a whole build](#analyzing-a-whole-build).
 
 ### Or use the scripts
 
@@ -132,6 +136,110 @@ what they expect.
 
 ---
 
+## Analyzing a whole build
+
+One file is a demo. A project is a set of translation units, each compiled with
+its own flags, linked into one or more artifacts — and that is what a *spec*
+describes.
+
+```json
+{
+  "version": 1,
+  "units": [
+    {"id": "u_parse", "workdir": "/src/proj", "source": "lib/parse.c",
+     "argv": ["clang", "-c", "-Iinclude", "-DFEATURE_X", "lib/parse.c", "-o", "build/parse.o"],
+     "object": "build/parse.o", "ir": "build/parse.qed"},
+    {"id": "u_main", "workdir": "/src/proj", "source": "src/main.c",
+     "argv": ["clang", "-c", "-Iinclude", "-DFEATURE_X", "src/main.c", "-o", "build/main.o"],
+     "object": "build/main.o", "ir": "build/main.qed"}
+  ],
+  "artifacts": [
+    {"id": "app", "kind": "executable", "members": ["u_parse", "u_main"],
+     "external": ["/usr/lib/libc.so"]}
+  ]
+}
+```
+
+Then two commands:
+
+```bash
+qed build   --spec build.json     # compile commands -> one .qed per unit
+qed analyze --spec build.json     # pool per artifact -> findings
+```
+
+### Why two commands and not one
+
+**Phase one needs the toolchain. Phase two needs only text.**
+
+A translation unit is not a file — it is a file *plus* the flags it was
+compiled with. `-I`, `-D`, `-std` and the target triple change which
+declarations exist and what they mean; lowering `parse.c` without the
+`-DFEATURE_X` the build used produces IR for a program nobody compiled. Those
+flags, and the headers they point at, exist only on the machine that built it.
+
+Phase two reads `.qed` files and nothing else. No compiler, no headers, no
+build tree — the source can be deleted and the analysis still works. So:
+
+```bash
+# on the build machine
+qed build --spec build.json
+tar cf ir.tar build/*.qed build.json
+
+# on the CI machine, days later, with no toolchain
+qed analyze --spec build.json --cache qed.cache
+```
+
+### The artifact is the unit of analysis, not the file
+
+`parse.c` calling `validate()` from `check.c` sees only a declaration. Nothing
+interprocedural can be answered one file at a time, so the pool that gets a
+call graph is the set of units that were **linked together**.
+
+Each artifact is analyzed in its own context with its own summary store, and
+findings carry the artifact they were found in. A unit belonging to two
+artifacts is analyzed twice — which is correct rather than wasteful, because a
+library linked into two executables really is two programs, and a call that is
+unresolved in one may be defined in the other.
+
+### `qed build`
+
+| Option | Meaning |
+|---|---|
+| `--spec <path>` | The build to lower (required) |
+| `--jobs <n>` | Worker threads (default: available cores) |
+| `--stop-on-error` | Stop at the first unit that will not compile |
+
+Units are independent, so they lower in parallel. By default one broken file
+does not stop the other nine hundred.
+
+It reports what it produced, and what it could not:
+
+```
+lowered 47 of 47 units: 892 of 907 procedures (98.3%)
+
+procedures with no body, by cause:
+     11  variadic functions are not modelled
+      4  member access through an unnameable record
+
+these are invisible to every checker. A procedure with no body is not
+analyzed and produces no findings — see docs/MODELS.md to describe one.
+```
+
+### Loose files are a spec too
+
+`qed analyze a.qed b.qed` synthesizes a one-artifact spec internally. Single-file
+mode is the *same code path*, not a second one — a parallel path would drift,
+and the drift would show up as findings that appear in one mode and not the
+other.
+
+### Writing the spec
+
+For now, by hand or from a script. A capture tool that observes a build and
+writes one — Bear-style, or from `compile_commands.json` — is deliberately a
+separate program: see [Where this is going](#where-this-is-going).
+
+---
+
 ## The two workflows
 
 QED is built for exactly two, and one binary serves both.
@@ -141,15 +249,8 @@ QED is built for exactly two, and one binary serves both.
 Analyze everything. Run it nightly, or on `main`.
 
 ```bash
-# Lower every translation unit
-for f in $(find src -name '*.c'); do
-  clang -fplugin=.../qed-emit-ir.so \
-        -Xclang -plugin-arg-qed-emit-ir -Xclang out=build/$(basename $f .c).qed \
-        -fsyntax-only "$f"
-done
-
-# Analyze the lot, and leave a cache behind for CI
-qed analyze --cache build/qed.cache build/*.qed
+qed build   --spec build.json
+qed analyze --spec build.json --cache build/qed.cache
 ```
 
 The call graph spans every file, so procedures are analyzed **callees first**
@@ -161,7 +262,7 @@ Analyze only what a change can have affected, against the cache the full build
 produced.
 
 ```bash
-qed analyze --cache build/qed.cache --require-warm build/*.qed
+qed analyze --spec build.json --cache build/qed.cache --require-warm
 ```
 
 ```
@@ -200,7 +301,8 @@ it. A stale cache makes a run slow, never wrong.
 
 ```
 qed check    [--print] [--errors-only] <file.qed>...
-qed analyze  [options] <file.qed>...
+qed build    --spec <spec.json> [--jobs <n>] [--stop-on-error]
+qed analyze  [options] <file.qed>... | --spec <spec.json>
 qed checkers list | describe <name>
 qed version  [--short]
 ```
@@ -220,6 +322,7 @@ broken.
 
 | Option | Meaning |
 |---|---|
+| `--spec <path>` | Analyze a captured build instead of loose files |
 | `--format text\|json` | Output format (default `text`) |
 | `--out <path>` | Write the report here instead of stdout |
 | `--checkers <a,b>` | Run only these |
@@ -636,13 +739,67 @@ Design documents:
 |---|---|
 | `qed-ir` | Typed, inert core IR and interners |
 | `qed-textual` | Parser and printer; the frontend contract |
+| `qed-frontend-c` | Drives the Clang plugin: one compile command in, IR out |
 | `qed-absint` | Domains, combinators, CFG views, WTO fixpoint |
 | `qed-report` | Issue types, findings, traces, source anchoring |
 | `qed-checkers` | One module per checker |
 | `qed-summaries` | Typed sharded store, content hashing, `redb` cache |
 | `qed-driver` | Call graph, SCC scheduling, parallel and incremental execution |
-| `qed-cli` | The `qed` binary |
+| `qed-findings` | Findings kept across runs, for reporting tools to read |
+| `qed-cli` | The `qed` binary, and the build spec |
 | `clang-plugin/` | C++ Clang plugin |
+
+---
+
+## Coverage: what the analyzer could not see
+
+Lowering is **all-or-nothing per procedure**. A construct the frontend cannot
+model does not produce a worse body — it produces no body, and the emitter
+writes a bodiless `declare`. That is the honest choice, but it has a failure
+mode worth stating plainly:
+
+> A procedure the frontend refused is invisible to every checker, and the run
+> still exits 0.
+
+Not a false positive. No answer at all, reported as success. So every run ends
+with what it could *not* look at:
+
+```
+No issues found.
+
+what was not analyzed
+  112 of 118 procedures had a body
+  6 called procedures had no body, so nothing was concluded about them:
+      __builtin___memcpy_chk
+      __builtin_object_size
+      ...
+  a call to one of these is treated as unknown: it may do anything,
+  so findings that depend on what it does were not reported.
+  `--models <dir>` describes them (docs/MODELS.md).
+```
+
+Only procedures **called from analyzed code** are named. Every C program
+declares `malloc`; listing them all would train you to skip the section that
+matters.
+
+The same figure is in the JSON, under `summary.coverage`.
+
+### Measured against real code
+
+A frontend's own fixtures cannot find what a frontend cannot see — they are
+written in the vocabulary of what it already supports, so they pass forever.
+[`benchmarks/`](benchmarks) lowers six pinned real-world C corpora plus a C++
+standard-library one and reports coverage against checked-in baselines:
+
+```bash
+./benchmarks/fetch.sh     # once
+./benchmarks/run.sh       # coverage, diffed against the baselines
+```
+
+Every gap closed so far was found this way, not by reading the code: string
+literals (from a logging call), enum constants (tinyexpr), `__func__` (sds),
+float exponents in the *lexer* (cJSON's `DBL_EPSILON`). Baselines are a
+ratchet — a change that lowers coverage needs a reason in the commit message.
 
 ---
 
@@ -663,13 +820,71 @@ Built and tested:
 Not yet:
 
 - **SARIF output** — the JSON is already laid out with SARIF in mind
-- **Build capture** — a `--spec` file describing a whole build, produced by a
-  separate Bear-style tool
+- **Build capture** — a tool that *observes* a build and writes the spec.
+  Deliberately a separate program: see [below](#the-orchestrator)
 - **The heap domain** — abstract addresses with per-address attributes.
   Use-after-free, leaks, and a sound null-deref checker all wait on this
 - **C++ object lifetime** — constructors, destructors, `new`/`delete`
-- **Translation-unit identity in procedure names** — needed for `static`
-  functions in the call graph
+- **Translation-unit identity in procedure names** — see
+  [below](#translation-unit-identity)
+
+### The orchestrator
+
+`qed build` and `qed analyze` are the two halves, and they work. What is still
+missing is the thing that *drives* them for a real build, and it belongs at the
+top rather than inside either half:
+
+```
+        ┌──────────── orchestrator ────────────┐
+        │                                      │
+   observe a build            per unit:  plugin -> .qed      (independent,
+   -> spec                                                    parallel,
+        │                     per artifact: .qed + models      cacheable)
+        │                                   -> analyze
+        └──────────────────────────────────────┘
+```
+
+The reason it is a separate layer and not a flag on the existing pair:
+
+- **A unit must stay independently runnable.** Lowering one translation unit is
+  the thing that can be cached, retried, distributed, or reproduced by hand
+  when a lowering looks wrong. Burying it inside an orchestrator loop takes
+  that away.
+- **The two halves have different dependencies.** One needs a toolchain, the
+  other needs text. An orchestrator that owns both would drag the compiler
+  requirement into the analysis machine, which is exactly what the split
+  exists to prevent.
+- **Stitching is its own job.** Pooling `.qed` per link target, resolving which
+  models apply, and deciding what an `external` library means are decisions
+  about a *program*, not about a translation unit or an abstract domain.
+
+So the orchestrator calls the pieces; it does not absorb them.
+
+### Translation-unit identity
+
+Two translation units that include the same header currently produce two
+procedures with one name. The fix is **not** a registry that hands out unique
+ids: identity has to be *derived*, not *allocated*.
+
+An allocated id depends on insertion order, which depends on directory
+iteration order and on what else happened to be lowered first — so the same
+unit lowered twice would get different names, and phase one could no longer run
+in parallel or on a different machine. That is the mistake
+[`crates/qed-summaries/bug_summaries/001`](crates/qed-summaries/bug_summaries/001-interned-handles-are-not-content.md)
+already records in another form.
+
+The identity is available locally, at lowering time:
+
+- a C `static` function is **TU-local by definition**, so it is qualified by its
+  unit — the same trick `static` locals already use (`counting$counter`);
+- an anonymous-namespace function in C++ is the same case;
+- a non-static `inline` function in a header is the **same function** under the
+  ODR, so it must *not* be qualified — it must collapse to one definition, and
+  two units disagreeing about its body is a real defect worth reporting.
+
+A store still helps, but for *detecting* collisions rather than for allocating
+names: two definitions claiming one name should be reported, never silently
+resolved by whichever was loaded last.
 
 ---
 
