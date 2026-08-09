@@ -22,24 +22,46 @@ themselves see [`CLAUDE.md`](../CLAUDE.md); for the lattice theory see
         │
         ├─ qed_ir::validate    ── well-formedness; a frontend's self-check
         │
-        │  qed_absint::Forward / Backward
+        │  qed_driver::CallGraph      ── who calls whom
         ▼
-  a ProcCfg view              ── direction and which edges to follow
+  Condensation (Tarjan)       ── mutual recursion collapsed; a DAG remains
         │
-        │  qed_absint::Wto::build
+        │  qed_driver::Schedule
         ▼
-  weak topological order      ── where the loops are, hence where to widen
+  waves of components         ── independent work, callees before callers
         │
-        │  qed_absint::fixpoint::run  +  your TransferFunctions
+        │  rayon across each wave; one procedure at a time within it
         ▼
-  InvariantMap<D>             ── abstract state before and after every node
+  ┌───────────────────────── per procedure ─────────────────────────┐
+  │                                                                 │
+  │   qed_absint::Forward / Backward                                │
+  │         ▼                                                       │
+  │   a ProcCfg view          ── direction and which edges to follow│
+  │         │  qed_absint::Wto::build                               │
+  │         ▼                                                       │
+  │   weak topological order  ── where the loops are, hence widening│
+  │         │  qed_absint::fixpoint::run  +  your TransferFunctions │
+  │         ▼                                                       │
+  │   InvariantMap<D>         ── state before and after every node  │
+  │         │                                                       │
+  │         ▼                                                       │
+  │   a checker reads it, reports into an IssueLog,                 │
+  │   and may leave a summary in the SummaryStore                   │
+  └─────────────────────────────────────────────────────────────────┘
         │
+        │  qed_report::SourceMap  ── quote the original source
         ▼
-  a checker reads it and reports        ◄── not built yet
+  text | JSON                 ── and SARIF, once the shape settles
 ```
 
-Everything above the `InvariantMap` exists today. Everything below it —
-`qed-summaries`, `qed-driver`, `qed-report`, `qed-checkers` — does not.
+Two nested fixpoints, and they are easy to confuse. The **inner** one is
+`qed-absint`'s, over the nodes of one CFG. The **outer** one is `qed-driver`'s,
+over the summaries of one recursive component. They share the vocabulary and
+nothing else; see [`DRIVER.md`](DRIVER.md) §4.
+
+Everything above exists today except SARIF output, a real `--spec` parser, and
+the incremental use of the summary cache — which is built and tested but not
+yet wired into a run.
 
 ---
 
@@ -54,7 +76,24 @@ review, so it is worth stating what each edge actually carries.
 | `qed-textual` | grammar, parser, canonical printer | `qed_ir::Module` |
 | `qed-ir` | IR types, interners, well-formedness | inert data |
 | `qed-absint` | lattices, CFG views, WTO, fixpoint | `InvariantMap<D>` |
-| `qed-cli` | the `qed` binary | diagnostics on stderr |
+| `qed-report` | issue types, findings, traces, source anchoring | `IssueLog`, rendered output |
+| `qed-checkers` | one module per checker; the registry | findings, via `IssueLog` |
+| `qed-summaries` | typed sharded store, content hashing, `redb` cache | `SummaryStore` |
+| `qed-driver` | call graph, SCC condensation, wave scheduling | `Outcome` — a merged log |
+| `qed-cli` | the `qed` binary | diagnostics on stderr, reports on stdout |
+
+Three edges are worth stating explicitly because they are the ones most likely
+to be drawn wrongly:
+
+- **`qed-summaries` does not depend on `qed-checkers`.** It cannot: checkers
+  sit above it. A checker declares `SummaryKind` for itself, and the two line
+  up by convention rather than by an edge that would invert the layering.
+- **`qed-driver` does not depend on `qed-checkers` either.** It takes a closure.
+  That is what keeps scheduling testable without a checker existing, and it is
+  why the driver's own tests use counting closures rather than real analyses.
+- **`qed-report` knows nothing about artifacts.** It carries opaque ids. What
+  produces them is a resolution pass that runs before the analyzer; see
+  [`CLI.md`](CLI.md) §3.
 
 ### Why the plugin emits text
 
@@ -251,18 +290,26 @@ that iteration step by step, including why the answer is `[0, 10]` and not
 
 Roughly in the order they should be built:
 
-- **`qed-report`** — `IssueType` registry, `IssueLog`, source anchoring,
-  SARIF. Traces must be threaded through domains from the start, so this
-  should land before the first serious checker rather than after.
-- **`qed-summaries` + `qed-driver`** — payload store, call-graph SCC
-  scheduling, `rayon` over independent SCCs. The recursion policy is already
-  decided (fixpoint over the summary domain within an SCC); it just needs
-  writing.
-- **A first real checker.** Liveness / dead store is the right one: a trivial
-  domain that exercises `Backward` and the `Metadata` handling, so any bug it
-  finds is an engine bug.
+- **Interprocedural checkers.** All the machinery is there — `SummaryStore`,
+  the driver's SCC iteration, `AnalysisCtx` — but the `Checker` trait has no
+  `Summary` associated type yet, because nothing has needed one. The first
+  checker that does will settle its shape.
+- **SARIF output.** The JSON is laid out with SARIF's expectations in mind (a
+  run with tool metadata, results with locations and code-flow steps), so this
+  is a renderer rather than a redesign.
+- **The `--spec` parser and `spec/schema.json`.** The synthesized path already
+  exercises the same `Spec` type; what is missing is JSON in and validation.
+  See [`CLI.md`](CLI.md) §3.
+- **Incremental analysis.** Content hashing and the `redb` cache are built and
+  tested; nothing yet consults them to skip a procedure whose hash has not
+  changed. That belongs in `qed-driver`, which is the only place that knows
+  what it is about to analyze. See [`DRIVER.md`](DRIVER.md) §7.
 - **The heap domain** — abstract addresses, edges labelled
   `Field | Index | Deref`, per-address attributes. Everything in
-  `clang-plugin/tests/smoke/` beyond `missing_return` waits on this.
+  `clang-plugin/tests/smoke/` beyond `missing_return` and the dead stores waits
+  on this.
 - **C++ object lifetime** — constructors, destructors, `new`/`delete` are
   refused by the frontend today, and want the heap domain to exist first.
+- **Translation-unit identity in `Procname`.** Needed twice over: for `static`
+  functions in the call graph ([`DRIVER.md`](DRIVER.md) §2) and for artifact
+  scoping ([`CLI.md`](CLI.md) §3). Worth doing once, for both.

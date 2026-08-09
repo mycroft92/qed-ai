@@ -1,0 +1,107 @@
+QED Software License
+Version 1.0
+
+Copyright (c) 2026 Madhukar Yerraguntla. All rights reserved.
+
+================================================================================
+
+1. DEFINITIONS
+
+   "Software" means the QED source code, documentation, build scripts, and any
+   other material in this repository, together with any modified version of it.
+
+   "Licensor" means Madhukar Yerraguntla, the copyright holder.
+
+   "You" means the individual or legal entity exercising rights under this
+   License.
+
+   "Non-Commercial Use" means use that is not intended for or directed toward
+   commercial advantage or monetary compensation. It includes:
+
+     (a) use by an individual for personal projects, self-education, or
+         evaluation;
+
+     (b) use for academic teaching, coursework, or scholarly research at an
+         accredited educational institution, including research that is
+         published; and
+
+     (c) use in a project distributed publicly at no charge, where neither the
+         project nor any service built on it is offered for a fee.
+
+   "Commercial Use" means any use that is not Non-Commercial Use. It includes,
+   without limitation:
+
+     (a) use within a for-profit entity, including internal use on that
+         entity's own code;
+
+     (b) use in developing, testing, or maintaining a product or service
+         offered for a fee;
+
+     (c) offering the Software, or any service based on it, to third parties
+         for a fee; and
+
+     (d) use funded by a commercial sponsor for that sponsor's benefit.
+
+2. GRANT FOR NON-COMMERCIAL USE
+
+   Subject to the terms below, the Licensor grants You a worldwide,
+   royalty-free, non-exclusive, non-transferable license to use, copy, modify,
+   and distribute the Software for Non-Commercial Use.
+
+3. COMMERCIAL USE REQUIRES A SEPARATE LICENSE
+
+   Commercial Use is not permitted under this License. A separate commercial
+   license must be obtained from the Licensor. Contact:
+
+     madhukar.yerraguntla@gmail.com
+
+4. CONDITIONS
+
+   Any copy or substantial portion of the Software that You distribute must
+   retain this License text, the copyright notice above, and a clear statement
+   of any modifications You made.
+
+   You may not remove or alter any copyright, trademark, or attribution notice
+   contained in the Software.
+
+5. CONTRIBUTIONS
+
+   Unless stated otherwise in writing, any contribution You intentionally
+   submit for inclusion in the Software is provided under the terms of this
+   License, and You grant the Licensor a perpetual, worldwide, royalty-free,
+   irrevocable license to use, reproduce, modify, sublicense, and distribute
+   that contribution, including under a commercial license.
+
+6. NO TRADEMARK RIGHTS
+
+   This License grants no rights to use the Licensor's name or any trademark
+   associated with the Software, except as required for reasonable and
+   customary attribution.
+
+7. DISCLAIMER OF WARRANTY
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.
+
+   QED is a static analysis tool. It reports possible defects and may produce
+   both false positives and false negatives. It is not a guarantee that
+   analyzed software is correct, safe, or free of defects, and it must not be
+   relied upon as the sole basis for any safety, security, or correctness
+   claim.
+
+8. LIMITATION OF LIABILITY
+
+   IN NO EVENT SHALL THE LICENSOR BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING
+   FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR ITS USE.
+
+9. TERMINATION
+
+   This License terminates automatically if You breach it. Upon termination You
+   must cease all use and destroy all copies in Your possession. Sections 6
+   through 8 survive termination.
+
+================================================================================
+
+Not sure which category you fall into? Ask: madhukar.yerraguntla@gmail.com

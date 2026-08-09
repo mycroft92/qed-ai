@@ -11,7 +11,7 @@ engine in between.
 This document is the standing reference for what QED is and the rules that keep
 it coherent. Read it before making structural changes.
 
-Four companion documents go deeper:
+Six companion documents go deeper:
 
 - [`docs/IR.md`](docs/IR.md) — the core IR's design decisions, what was left
   out, and the test for a proposed addition.
@@ -21,6 +21,19 @@ Four companion documents go deeper:
   program.
 - [`docs/FIXPOINT.md`](docs/FIXPOINT.md) — the iteration engine: weak
   topological ordering, component stabilization, widening and narrowing.
+- [`docs/CLI.md`](docs/CLI.md) — the command surface, the build spec, and how
+  checkers declare their own options.
+- [`docs/DRIVER.md`](docs/DRIVER.md) — the call graph, SCC condensation, wave
+  scheduling, the recursion policy, and what parallelism costs.
+- [`docs/BUG_SUMMARIES.md`](docs/BUG_SUMMARIES.md) — the per-crate record of
+  what broke, why, and what was decided.
+
+[`tutorials/`](tutorials) is the hands-on path: writing a domain, writing a
+checker, and building one from scratch.
+
+**Before starting work in a crate, read its `bug_summaries/`.** A recorded
+design decision is not re-litigated by accident: either the new work respects
+it, or the decision is revised deliberately and its summary updated to say so.
 
 ---
 
@@ -94,10 +107,10 @@ Each crate depends only on those above it.
 | `qed-textual` | Parser and printer for the textual IR; the frontend contract |
 | `qed-frontend-c` | Drives the Clang plugin, ingests textual IR, builds a `Tenv` |
 | `qed-absint` | Level 2: domain traits, combinators, CFG views, WTO fixpoint |
-| `qed-summaries` | Payload registry, summary store, incremental cache |
-| `qed-driver` | Call graph, SCC scheduling, parallel execution |
-| `qed-report` | `IssueType` registry, `IssueLog`, traces, JSON/SARIF output |
+| `qed-report` | `IssueType` registry, `IssueLog`, traces, source anchoring, JSON/SARIF output |
 | `qed-checkers` | One module per checker |
+| `qed-summaries` | Typed sharded summary store, content hashing, `redb` cache |
+| `qed-driver` | Call graph, SCC scheduling, parallel execution |
 | `qed-cli` | The `qed` binary |
 | `clang-plugin/` | C++ Clang plugin (see below) |
 
@@ -338,10 +351,17 @@ The sequence matters; each step exercises the previous one's weak points.
    real framework. *Done.* See `docs/LATTICES.md`.
 4. **Liveness / dead store** — the first real checker, chosen deliberately: a
    trivial domain that forces the `Backward` CFG view and correct scope and
-   `Metadata` handling.
-5. `qed-summaries` + `qed-driver` — make something trivially interprocedural
-   work before interprocedural precision matters.
-6. `qed-report` — issues, traces, SARIF.
+   `Metadata` handling. *Done.* It found real dead stores in the C and C++
+   fixtures, and surfaced the frontend's missing scope metadata — since fixed.
+5. `qed-report` — issues, traces, source anchoring. Ahead of summaries, not
+   after: the first checker is intraprocedural, so it needs somewhere to put
+   findings before it needs anything interprocedural. *Done except SARIF.*
+   Findings quote the original source, so a user never has to read IR.
+6. `qed-summaries` + `qed-driver` — make something trivially interprocedural
+   work before interprocedural precision matters. *Done.* Typed sharded store,
+   content hashing and a `redb` cache; call graph, Tarjan condensation, wave
+   scheduling, `rayon`. See [`docs/DRIVER.md`](docs/DRIVER.md). The remaining
+   gap is a `Checker::Summary` type — no checker has needed one yet.
 7. **The heap domain** — abstract addresses, edges labeled
    `Field | Index | Deref`, per-address attributes (`Invalid(reason)`,
    `Allocated`, `Uninitialized`, `MustBeValid`), and value history. Then

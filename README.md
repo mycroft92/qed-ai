@@ -1,0 +1,468 @@
+# QED
+
+An abstract-interpretation static analysis platform, written in Rust.
+
+QED lowers real programs into a typed, language-neutral core IR and runs a
+library of abstract-domain checkers over it. It reports at **source level**:
+you should never have to read IR to understand, verify, or fix a finding.
+
+```
+clang-plugin/tests/scopes.c:15:19: warning: the value stored in `scratch` is never read
+    liveness [dead-store] in inner_block_dead_store (sound)
+
+    14 |   {
+    15 |     int scratch = n * 2;
+       |                   ^ the value stored in `scratch` is never read
+    16 |     scratch = n * 3; // dead: nothing reads scratch after this
+
+    clang-plugin/tests/scopes.c:15:9: `scratch` declared here
+            int scratch = n * 2;
+```
+
+> **Status: early.** Two checkers, C and most of C++, no SARIF yet, no build
+> capture yet. What is here is tested (235 tests) and the architecture is
+> settled. See [Where this is going](#where-this-is-going).
+
+---
+
+## Contents
+
+- [Install](#install)
+- [Quick start](#quick-start)
+- [The two workflows](#the-two-workflows)
+- [Command reference](#command-reference)
+- [Understanding a finding](#understanding-a-finding)
+- [The checkers](#the-checkers)
+- [Logging and debugging](#logging-and-debugging)
+- [Writing your own checker](#writing-your-own-checker)
+- [How it works](#how-it-works)
+- [Where this is going](#where-this-is-going)
+- [License](#license)
+
+---
+
+## Install
+
+You need Rust (2024 edition) and, for analyzing C or C++, an LLVM development
+install matching the plugin.
+
+```bash
+# The analyzer
+cargo build --release            # → target/release/qed
+
+# The Clang plugin, for turning C/C++ into IR
+cmake -S clang-plugin -B clang-plugin/build \
+      -DCMAKE_PREFIX_PATH="$(brew --prefix llvm)"
+cmake --build clang-plugin/build  # → clang-plugin/build/qed-emit-ir.so
+```
+
+On Linux, point `CMAKE_PREFIX_PATH` at your LLVM install instead. The Rust side
+builds and tests without the plugin — frontend tests skip themselves when it is
+absent, so `cargo test` works on a machine with no Clang headers.
+
+Check what you built:
+
+```bash
+$ qed version
+qed 0.1.0
+  commit:   3e6f384d7834da1370ee5e52930b20d6ce2b4f21
+  describe: 3e6f384-dirty
+  date:     2026-08-08T10:21:59+05:30
+  profile:  release
+  tree:     dirty
+```
+
+Every report carries this. A finding you cannot tie to a commit is a finding
+you cannot reproduce.
+
+---
+
+## Quick start
+
+Analysis happens in two steps, and they are deliberately separate.
+
+### 1. Source → IR
+
+The Clang plugin walks the real Clang AST and writes textual IR:
+
+```bash
+clang -fplugin=clang-plugin/build/qed-emit-ir.so \
+      -Xclang -plugin-arg-qed-emit-ir -Xclang out=build/foo.qed \
+      -fsyntax-only src/foo.c
+```
+
+For C++, add `-x c++ -std=c++17`. Use `out=-` to write to stdout instead.
+
+### 2. IR → findings
+
+```bash
+qed analyze build/foo.qed
+```
+
+That is the whole pipeline. Everything else is options.
+
+### Try it on the bundled fixtures
+
+```bash
+./clang-plugin/smoke.sh                 # list the deliberately-buggy fixtures
+./clang-plugin/smoke.sh null_deref      # compile one and print its IR
+```
+
+---
+
+## The two workflows
+
+QED is built for exactly two, and one binary serves both.
+
+### Full build check
+
+Analyze everything. Run it nightly, or on `main`.
+
+```bash
+# Lower every translation unit
+for f in $(find src -name '*.c'); do
+  clang -fplugin=.../qed-emit-ir.so \
+        -Xclang -plugin-arg-qed-emit-ir -Xclang out=build/$(basename $f .c).qed \
+        -fsyntax-only "$f"
+done
+
+# Analyze the lot, and leave a cache behind for CI
+qed analyze --cache build/qed.cache build/*.qed
+```
+
+The call graph spans every file, so procedures are analyzed **callees first**
+and interprocedural findings work across translation units.
+
+### Incremental CI check
+
+Analyze only what a change can have affected, against the cache the full build
+produced.
+
+```bash
+qed analyze --cache build/qed.cache --require-warm build/*.qed
+```
+
+```
+qed: analyzed 2 procedure(s) (1 changed, 1 affected), reused 847 from cache
+```
+
+**What "affected" means.** A change in `f` can introduce a bug in its caller
+`g` without `g` changing a character. QED re-analyzes `g` too, because the
+finding belongs there. Reporting only on changed *files* misses precisely the
+bugs interprocedural analysis exists to catch.
+
+**Why it stays fast.** Propagation up the call graph stops as soon as a
+recomputed summary matches the cached one — which is almost always immediately,
+because most edits do not change what a function promises its callers.
+
+**`--require-warm` matters.** Without it, a missing cache silently becomes a
+full analysis inside a PR job. That is how people end up disabling the check.
+
+### Moving the cache between machines
+
+The full build and the CI run are usually different hosts, so copy the cache
+file across:
+
+```bash
+scp build-machine:/build/qed.cache ./build/qed.cache
+```
+
+This is supported, not merely tolerated. The cache stores no absolute paths, no
+interner indices, and no machine-dependent hashes; it records the analyzer
+build that wrote it and discards its own contents if a different build opens
+it. A stale cache makes a run slow, never wrong.
+
+---
+
+## Command reference
+
+```
+qed check    [--print] [--errors-only] <file.qed>...
+qed analyze  [options] <file.qed>...
+qed checkers list | describe <name>
+qed version  [--short]
+```
+
+### `qed check`
+
+Parse IR and report well-formedness problems. No analysis. This is what a
+frontend tests itself against, and it keeps working when every checker is
+broken.
+
+| Option | Meaning |
+|---|---|
+| `--print` | Write the canonical form to stdout |
+| `--errors-only` | Report errors, not warnings |
+
+### `qed analyze`
+
+| Option | Meaning |
+|---|---|
+| `--format text\|json` | Output format (default `text`) |
+| `--out <path>` | Write the report here instead of stdout |
+| `--checkers <a,b>` | Run only these |
+| `--disable <a,b>` | Run everything except these |
+| `--cache <path>` | Use (and update) a summary cache; makes the run incremental |
+| `--rebuild` | Ignore cached entries, analyze everything, rewrite the cache |
+| `--require-warm` | Fail if the cache is empty rather than doing a full run |
+| `--jobs <n>` | Worker threads (default: available cores) |
+| `--sequential` | One component at a time |
+
+`--sequential` changes execution order, never findings. Output is sorted before
+rendering, so parallel runs are byte-identical to sequential ones and diffable
+in CI.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Ran to completion, nothing to report |
+| `1` | Ran to completion, found something |
+| `2` | Did not run to completion — bad input, missing file, internal error |
+
+Keeping 1 and 2 apart is what lets CI distinguish "your code has a bug" from
+"the analyzer broke". A tool that returns the same code for both gets turned
+off the first time it breaks.
+
+### Streams
+
+Machine output on stdout, diagnostics and logs on stderr, always. So
+`qed analyze --format json > findings.json` is correct with no further thought.
+
+---
+
+## Understanding a finding
+
+```
+reader.c:7:10: error: this pointer is null here and is dereferenced
+    null-deref [null-dereference] in read_setting (heuristic)
+
+     6 |   int *p = get_config();
+     7 |   return *p;
+       |          ^ this pointer is null here and is dereferenced
+     8 | }
+
+    reader.c:7:10: dereferenced here, and every path reaching it leaves the pointer null
+            return *p;
+```
+
+Line by line:
+
+- **`reader.c:7:10`** — where. Paths are shortened against your working
+  directory in text output and kept absolute in JSON.
+- **`error`** — severity: `error`, `warning`, or `advice`.
+- **`null-deref`** — which checker.
+- **`[null-dereference]`** — the issue type. This is the stable id to use in
+  suppressions and CI config; it never changes meaning.
+- **`in read_setting`** — the procedure.
+- **`(heuristic)`** — **the soundness basis**, see below.
+- **The snippet** — the actual code, with a caret at the column.
+- **The trace** — how the analysis got there, each step with its own source.
+
+### Soundness is declared, per finding
+
+You should never have to guess what silence means.
+
+| Basis | What it promises |
+|---|---|
+| `sound` | If the checker is silent, the property holds. False positives possible, false negatives not. |
+| `bounded-complete` | Exhaustive up to some limit, silent past it. |
+| `heuristic` | Usually right. Neither direction guaranteed. |
+| `degraded` | Sound in principle, but this run had incomplete input. |
+
+### JSON output
+
+```bash
+qed analyze --format json --out findings.json build/*.qed
+```
+
+Each result carries `checker`, `issue_type`, `procedure`, `loc`, `message`,
+`soundness`, `artifacts`, `trace`, and `source_line` — so an IDE or review bot
+needs nothing but the report, even if the source has since moved.
+
+---
+
+## The checkers
+
+```bash
+$ qed checkers list
+liveness     sound      finds stores whose value is never read
+null-deref   heuristic  finds dereferences of pointers known to be null
+
+$ qed checkers describe null-deref
+null-deref  —  finds dereferences of pointers known to be null
+  soundness: heuristic
+  reports:
+    null-dereference error    correctness      a pointer known to be null is dereferenced
+```
+
+### `liveness` — dead stores
+
+A `store` whose value no path reads. Usually the wrong variable was assigned,
+an error code was ignored, or an update landed after the last read.
+
+Sound with respect to the IR: a variable whose address escapes is treated as
+always live, so it under-reports rather than over-reports.
+
+### `null-deref` — null dereference
+
+A pointer known to be null on **every** path reaching a dereference.
+Interprocedural: it records whether a procedure always returns null and uses
+that in its callers, so it catches bugs that exist only in the composition of
+two functions that are each fine alone.
+
+Heuristic: it tracks values through temporaries and locals, not through the
+heap. Missed bugs are expected; reported ones should be real. This is the
+checker to rebuild once the heap domain lands.
+
+---
+
+## Logging and debugging
+
+Five levels, with fixed meanings:
+
+| Level | What it shows | Volume |
+|---|---|---|
+| `error` | The tool could not do what was asked | per failure |
+| `warn` | Analyzable, but something was lost | rare |
+| `info` | Phase boundaries: file parsed, schedule built, findings emitted | per file |
+| `debug` | Structure: WTO shape, iteration counts, widening events | per node |
+| `trace` | Abstract state before and after **every instruction** | per instruction |
+
+```bash
+qed -v analyze file.qed                       # info
+qed --log-level debug analyze file.qed
+qed --banner --log-format json analyze file.qed
+qed --log-file run.log analyze file.qed
+
+QED_LOG=warn,qed_driver=debug qed analyze *.qed      # per-crate filters
+QED_LOG=qed_absint::fixpoint=trace qed analyze f.qed # why did it conclude that?
+```
+
+That last one is the tool for "why did the analyzer decide *that*". It prints
+the abstract state before and after every instruction, plus every widening and
+narrowing step at every loop head.
+
+---
+
+## Writing your own checker
+
+Start with [`tutorials/`](tutorials):
+
+1. [Writing a domain](tutorials/01-writing-a-domain.md) — a lattice, five
+   operations, and the laws that keep it honest.
+2. [Writing a checker](tutorials/02-writing-a-checker.md) — turning a domain
+   into findings, with liveness as the worked example.
+3. [A checker from scratch](tutorials/03-a-checker-from-scratch.md) — build one
+   end to end in about sixty lines.
+
+Before starting work in any crate, read its `bug_summaries/` folder. They
+record what broke, why, and what was decided — so a fix does not get
+"simplified" back into the bug it prevented. Format in
+[`docs/BUG_SUMMARIES.md`](docs/BUG_SUMMARIES.md).
+
+---
+
+## How it works
+
+```
+  C / C++ source
+        │  clang-plugin/   a C++ Clang plugin walks the AST
+        ▼
+  textual IR (.qed)        ◄── frontends and the analyzer meet here, and nowhere else
+        │
+        ▼
+  call graph → Tarjan SCC condensation → waves of independent work
+        │
+        ▼  rayon across each wave, callees before callers
+  per procedure: CFG view → weak topological order → fixpoint → invariants
+        │
+        ▼
+  checkers read the invariants, report findings, leave summaries
+        │
+        ▼
+  findings quoted against the original source
+```
+
+Two levels, and the line between them is load-bearing:
+
+- **The core IR** (`qed-ir`) is typed, lvalue-preserving, language-neutral, and
+  *semantically inert*. It describes what a program says, never what an
+  analysis concludes.
+- **The analysis framework** (`qed-absint` and up) supplies domains, transfer
+  functions, the fixpoint engine, summaries, and scheduling. Every checker is a
+  domain plus a transfer function; everything else is shared.
+
+Design documents:
+
+| Document | Covers |
+|---|---|
+| [`CLAUDE.md`](CLAUDE.md) | The standing rules and what QED is |
+| [`docs/IR.md`](docs/IR.md) | The core IR, what was left out, and why |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | How the pieces interlock |
+| [`docs/LATTICES.md`](docs/LATTICES.md) | Setting a lattice over a program |
+| [`docs/FIXPOINT.md`](docs/FIXPOINT.md) | WTO iteration, widening, narrowing |
+| [`docs/DRIVER.md`](docs/DRIVER.md) | Call graph, SCCs, scheduling, parallelism |
+| [`docs/CLI.md`](docs/CLI.md) | Command surface and the build spec |
+| [`docs/BUG_SUMMARIES.md`](docs/BUG_SUMMARIES.md) | How defects get recorded |
+
+### Crates
+
+| Crate | Role |
+|---|---|
+| `qed-ir` | Typed, inert core IR and interners |
+| `qed-textual` | Parser and printer; the frontend contract |
+| `qed-absint` | Domains, combinators, CFG views, WTO fixpoint |
+| `qed-report` | Issue types, findings, traces, source anchoring |
+| `qed-checkers` | One module per checker |
+| `qed-summaries` | Typed sharded store, content hashing, `redb` cache |
+| `qed-driver` | Call graph, SCC scheduling, parallel and incremental execution |
+| `qed-cli` | The `qed` binary |
+| `clang-plugin/` | C++ Clang plugin |
+
+---
+
+## Where this is going
+
+Built and tested:
+
+- Core IR, textual round-trip, well-formedness validation
+- Clang frontend for C, and C++ classes, methods, virtual dispatch, references,
+  lambdas, and block scopes
+- WTO fixpoint engine with widening delay, narrowing, and property-tested
+  domain laws
+- Liveness/dead-store and interprocedural null-dereference checkers
+- Call graph, SCC condensation, wave scheduling, `rayon` parallelism
+- Summary cache with content hashing, transportable between machines
+- Incremental analysis driven by that cache
+
+Not yet:
+
+- **SARIF output** — the JSON is already laid out with SARIF in mind
+- **Build capture** — a `--spec` file describing a whole build, produced by a
+  separate Bear-style tool
+- **The heap domain** — abstract addresses with per-address attributes.
+  Use-after-free, leaks, and a sound null-deref checker all wait on this
+- **C++ object lifetime** — constructors, destructors, `new`/`delete`
+- **Translation-unit identity in procedure names** — needed for `static`
+  functions in the call graph
+
+---
+
+## License
+
+Copyright © 2026 Madhukar Yerraguntla. All rights reserved.
+
+**Free for personal and academic use.** Individuals, students, educators, and
+academic researchers may use, modify, and distribute QED at no cost.
+
+**Commercial use requires a paid license.** That includes use inside a
+for-profit company — even on your own code — and any product or service built
+on QED. Contact **madhukar.yerraguntla@gmail.com**.
+
+Full terms in [`LICENSE`](LICENSE). This is not an OSI-approved open source
+license.
+
+QED reports *possible* defects. It produces false positives and false
+negatives, and must not be relied upon as the sole basis for any safety,
+security, or correctness claim.
