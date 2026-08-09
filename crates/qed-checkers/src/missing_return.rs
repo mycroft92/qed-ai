@@ -42,6 +42,37 @@
 //!   γ( BooleanOr(true)  ) = every state    something might
 //! ```
 //!
+//! # Why this is intraprocedural, deliberately
+//!
+//! If `b` falls off the end and `a`, `c` and `d` all call it, propagating the
+//! defect to callers produces four findings for one bug. Fix `b` and all four
+//! vanish. **Report at the defect, not at every consumer of it** — otherwise
+//! one broken utility floods the report, and a flooded report is one nobody
+//! reads.
+//!
+//! So the `inter_*` cases in `clang-plugin/tests/smoke/missing_return.c` are
+//! correctly *not* reported at the caller. The callee is reported, which is
+//! where the fix goes.
+//!
+//! This is not a gap waiting to be filled with a summary. When a summary does
+//! become useful here it will run the other way — to **suppress** findings, not
+//! to add them:
+//!
+//! ```c
+//! int b(int x) {
+//!   if (x > 0) return 1;
+//!   // falls off the end — reported today
+//! }
+//! int a(void) { return b(42); }   // ...but no caller can reach that path
+//! ```
+//!
+//! Deciding that needs a summary of the shape *"`b` falls off the end under
+//! precondition `x ≤ 0`"* and a satisfiability check against the callers —
+//! which is a predicate domain (build-order step 8), not this one bit. `⊥` here
+//! says only *"no path reaches this point"*; it cannot say *under what
+//! condition* a path reaches it, and that is exactly the information the
+//! suppression would need.
+//!
 //! # Soundness
 //!
 //! Sound with respect to the IR it is given: reachability is
@@ -49,7 +80,7 @@
 //! assumed to be satisfiable. So silence is a guarantee — a value-returning
 //! path that falls off the end will always be reported — and the errors run the
 //! other way, as findings on code that is dead for a reason the checker cannot
-//! see.
+//! see, including the caller-precondition case above.
 
 use qed_absint::AbstractDomain;
 use qed_absint::cfg::{Forward, ProcCfg};
