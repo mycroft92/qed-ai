@@ -56,6 +56,11 @@ Desktop.ini
 .claude/shell-snapshots/
 .claude/statsig/
 
+# Lowered IR at the repository root is always a stray from `--keep-ir` or a
+# hand-run script. The real ones live in clang-plugin/tests/ and tests/, so
+# this rule is anchored rather than a bare *.qed.
+/*.qed
+
 # -- Analysis output ----------------------------------------------------------
 #
 # Summary caches are build artifacts: derived from the tree, machine-sized, and
