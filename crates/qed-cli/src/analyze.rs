@@ -452,20 +452,16 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
         return exit::tool_error();
     }
 
-    // A run with no cache is a *full* run, and until now it said nothing at
-    // all — while a run with an empty cache at least warned. That is backwards:
-    // forgetting `--cache` entirely is the easier mistake and the more
-    // expensive one, and a PR job silently taking the nightly-build path is
-    // how people end up switching the check off.
+    // Every run says what it did. With a cache that is "analyzed 2, reused
+    // 847"; without one it is this. A full build from a spec is a first-class
+    // mode — the nightly, the first run on a machine, any run before a cache
+    // exists — so this is a description, not a warning.
     //
-    // Said only for `--spec`, because a spec means a captured build, which
-    // means a run that will happen again. Single-file mode is interactive and
-    // does not need telling.
+    // Said only for `--spec`: single-file mode is interactive and the count
+    // would be noise.
     if options.cache.is_none() && spec_path.is_some() {
-        info!(analyzed = analyzed_total, "full analysis; no cache");
-        eprintln!(
-            "qed: analyzed {analyzed_total} procedure(s) in full — no `--cache`, so nothing\n     was reused and nothing was saved. The spec describes the build; it is\n     `--cache <path>` that makes a run incremental."
-        );
+        info!(analyzed = analyzed_total, "full analysis");
+        eprintln!("qed: analyzed {analyzed_total} procedure(s) in full (no cache)");
     }
 
     log.anchor_by(|issue| source_of.get(&issue.procedure.to_string()).copied());

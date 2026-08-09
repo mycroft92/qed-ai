@@ -278,23 +278,27 @@ bugs interprocedural analysis exists to catch.
 recomputed summary matches the cached one — which is almost always immediately,
 because most edits do not change what a function promises its callers.
 
-**The spec does not make a run incremental — `--cache` does.** This is worth
-being clear about, because it is the same `build.json` in both workflows.
-The spec describes what was compiled and how it links; it says nothing about
-what changed. Pass a spec with no cache and you get a full analysis of every
-artifact, which is correct but slow. QED says so rather than leaving you to
-notice from the clock:
+**A cache is what makes a run incremental — not the spec.** The same
+`build.json` serves both workflows, because it describes what was compiled and
+how it links, not what changed. So:
+
+- **`--cache <path>` given** → incremental against it, and it is updated.
+- **no `--cache`** → a full analysis of every artifact.
+
+Both are first-class. A full build from a spec is the nightly, the first run on
+a machine, and any run before a cache exists. Either way the run reports what
+it did:
 
 ```
-qed: analyzed 892 procedure(s) in full — no `--cache`, so nothing
-     was reused and nothing was saved. The spec describes the build; it is
-     `--cache <path>` that makes a run incremental.
+qed: analyzed 2 procedure(s) (1 changed, 1 affected), reused 847 from cache
+qed: analyzed 892 procedure(s) in full (no cache)
 ```
 
-**`--require-warm` matters.** `--cache` alone still falls back to a full run
-when the cache turns out to be empty — a cold cache in a PR job silently
-becomes a forty-minute run, which is how people end up disabling the check.
-`--require-warm` makes that a failure instead.
+**`--require-warm` is for the PR job.** With `--cache` alone, a cache that
+turns out to be empty still falls back to a full run — which inside a pull
+request is a forty-minute surprise, and how people end up disabling the check.
+`--require-warm` makes it a failure instead, so the job says "the cache is
+missing" rather than quietly doing the nightly's work.
 
 ### Moving the cache between machines
 

@@ -275,11 +275,11 @@ fn errors_only_has_exactly_one_spelling() {
 }
 
 #[test]
-fn a_full_run_says_that_it_was_one() {
-    // Forgetting `--cache` in a PR job is the easy mistake and the expensive
-    // one: the spec is the same file for a nightly full build and an
-    // incremental check, so nothing about passing it implies incrementality.
-    // Saying nothing let a CI job quietly take the slow path forever.
+fn every_run_says_what_it_did() {
+    // A full build from a spec is a first-class mode, not a mistake: the
+    // nightly, the first run on a machine, any run before a cache exists. So
+    // this is symmetry rather than a warning — a cached run reports what it
+    // reused, an uncached one reports that it did the lot.
     if common::unavailable() {
         return;
     }
@@ -298,17 +298,24 @@ fn a_full_run_says_that_it_was_one() {
             .success()
     );
 
-    let (uncached, _) = run(&["analyze", "--spec", &spec_arg]);
+    let (uncached, code) = run(&["analyze", "--spec", &spec_arg]);
+    assert_ne!(code, Some(2), "a full run is not an error:\n{uncached}");
     assert!(
-        uncached.contains("in full") && uncached.contains("--cache"),
-        "an uncached run should say so:\n{uncached}"
+        uncached.contains("in full"),
+        "an uncached run should report what it analyzed:\n{uncached}"
     );
 
     let cache = dir.join("qed.cache");
-    let (cached, _) = run(&["analyze", "--spec", &spec_arg, "--cache", &cache.display().to_string()]);
+    let (cached, _) = run(&[
+        "analyze",
+        "--spec",
+        &spec_arg,
+        "--cache",
+        &cache.display().to_string(),
+    ]);
     assert!(
-        !cached.contains("in full"),
-        "a cached run should not be nagged:\n{cached}"
+        cached.contains("reused"),
+        "a cached run should report what it reused:\n{cached}"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
