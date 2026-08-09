@@ -47,17 +47,17 @@
 //! 1. **Carrier.** What does the abstract state at a program point hold?
 //!    (This one is nearly trivial. Say so, and say why.)
 //!
-//!    > TODO
+//!    > BooleanOr, whether a path reaches this particular node or not
 //!
 //! 2. **Order and join.** What is `⊑`? What is `⊔`? What is `⊥`?
 //!
-//!    > TODO
+//!    > Join is ||, order is boolean order false \subseteq true.
 //!
 //! 3. **Direction.** Forward or backward, and *why*? Write the reason as a
 //!    question about the program: reachability of a point depends on what
 //!    happens ______ it.
 //!
-//!    > TODO
+//!    > Forward
 //!
 //! 4. **Transfer function.** What does `f_i` do to the state, for each kind of
 //!    instruction? (Careful: is there any instruction that should make the rest
@@ -68,7 +68,7 @@
 //!
 //! 5. **Boundary condition.** What holds at the entry?
 //!
-//!    > TODO
+//!    > Everything reaches entry
 //!
 //! 6. **Reporting rule.** Complete it:
 //!
@@ -79,7 +79,7 @@
 //! 7. **Soundness.** If this checker is silent, what have you been promised?
 //!    Which [`Soundness`](qed_report::Soundness) is honest here?
 //!
-//!    > TODO
+//!    > Soundness
 //!
 //! ## Step 2 — write it
 //!
@@ -113,11 +113,17 @@
 //!
 //! </details>
 
-use qed_ir::{Procdesc, Loc};
+use qed_absint::AbstractDomain;
+use qed_absint::cfg::{Forward, ProcCfg};
+use qed_absint::combinators::BooleanOr;
+use qed_absint::fixpoint;
+use qed_absint::transfer::TransferFunctions;
+use qed_checkers::Checker;
+use qed_ir::{Const, UnOp, Exp, Instr, Loc, NodeId, Procdesc, Terminator, TyKind};
 use qed_report::{Issue, IssueLog, IssueType, Severity, Soundness};
 use qed_summaries::SummaryStore;
-
-use qed_checkers::Checker;
+use std::marker::PhantomData;
+use tracing::{debug, debug_span};
 
 /// TODO: fill in `severity`, `category` and `summary`.
 ///
@@ -125,36 +131,139 @@ use qed_checkers::Checker;
 /// day? Compare `dead-store` (a warning) with `null-dereference` (an error).
 pub const MISSING_RETURN: IssueType = IssueType {
     id: "missing-return",
-    severity: Severity::Warning, // TODO: is this right?
+    severity: Severity::P1, // TODO: is this right?
     category: "correctness",
-    summary: "TODO: one line, shown in `qed checkers list`",
+    summary: "Non-void function has a void return path",
     default_on: true,
 };
+
+pub type RetVal = BooleanOr;
 
 #[derive(Default)]
 pub struct MissingReturn;
 
+struct MissingReturnTransfer<C> {
+
+    marker: PhantomData<fn() -> C>,
+}
+
+impl<C: ProcCfg> TransferFunctions for MissingReturnTransfer<C> {
+    type Domain = RetVal;
+    type Cfg = C;
+
+    fn initial(&self,  _cfg: &Self::Cfg, _entry: NodeId) -> RetVal {
+       BooleanOr(true)
+    }
+
+    fn exec_instr (
+        &self,
+        pre: RetVal,
+        _cfg: &Self::Cfg,
+        _node: NodeId,
+        _index: usize,
+        instr: &Instr,
+    ) -> RetVal {
+        let mut ret  = pre;
+        match instr {
+        Instr::Store {..} | Instr::Load {..} | Instr::Metadata {..}=> ret,
+        Instr::Prune{cond, ..} => BooleanOr(may_hold(cond)),
+        Instr::Call{flags,..} => {if flags.no_return {BooleanOr(false)} else {ret}}
+        }
+
+    }
+
+}
+
+fn may_hold(cond: &Exp) -> bool {
+    !provably_false(cond)
+}
+
+fn provably_false(cond: &Exp) -> bool {
+    match cond {
+        Exp::Const(Const::Int(0)) | Exp::Const(Const::Null) => true,
+        Exp::UnOp(UnOp::LNot, inner) => provably_true(inner),
+        _ => false,
+    }
+}
+
+fn provably_true(cond: &Exp) -> bool {
+    match cond {
+        Exp::Const(Const::Int(n)) => *n != 0,
+        Exp::UnOp(UnOp::LNot, inner) => provably_false(inner),
+        _ => false,
+    }
+}
+
 impl Checker for MissingReturn {
     const NAME: &'static str = "missing-return";
 
-    /// TODO: which one is honest? If this checker is silent, what have you
-    /// promised? Read the four variants' doc comments before choosing.
-    const SOUNDNESS: Soundness = Soundness::Heuristic;
+    const SOUNDNESS: Soundness = Soundness::Sound;
 
     const SUMMARY: &'static str = "TODO";
     const ISSUE_TYPES: &'static [IssueType] = &[MISSING_RETURN];
 
     fn analyze(&self, proc: &Procdesc, _summaries: &SummaryStore, log: &mut IssueLog) {
-        // TODO
-        //
-        // 1. Decide whether this procedure can have the defect at all.
-        // 2. Work out which nodes are reachable.
-        // 3. Report the ones that are reachable *and* end in `unreachable`.
-        //
-        // `report` below builds the finding once you know where it is.
-        let _ = (proc, log);
-        todo!("exercise 1")
+        let span = debug_span!("missing_return", procedure = %proc.name());
+        let _entered = span.enter();
+
+        // A `void` procedure falling off the end is correct C. Nothing to do,
+        // and checking first saves running a fixpoint over every such body.
+        if matches!(proc.attrs.ret_ty.kind(), TyKind::Void) {
+            return;
+        }
+
+        let cfg = Forward::new(proc);
+        let transfer: MissingReturnTransfer<Forward> = MissingReturnTransfer {
+            marker: PhantomData,
+        };
+        let invariants = fixpoint::analyze(&transfer, &cfg);
+
+        if !invariants.converged() {
+            // Two elements, so this cannot happen from the domain's side. If it
+            // ever does, reporting on a non-fixpoint would be unsound.
+            debug!("did not converge; not reporting");
+            return;
+        }
+
+        for node in cfg.nodes() {
+            if !matches!(proc.node(node).terminator, Terminator::Unreachable) {
+                continue;
+            }
+            // `post`, not `pre`. The terminator runs after the node's
+            // instructions, so the question is whether control reaches the
+            // *end* of the node — a `prune` inside it may already have refuted
+            // the path. `pre` would say the node was entered, which is a
+            // different and weaker claim. See docs/LATTICES.md §9.10.
+            let reaches_the_end = invariants
+                .post(node)
+                .is_some_and(|state| !state.is_bottom());
+
+            if reaches_the_end {
+                debug!(node = %node, "reachable node falls off the end");
+                report(proc, loc_of(proc, node), log);
+            }
+        }
     }
+}
+
+/// Somewhere to point the finding.
+///
+/// `Terminator` carries no location of its own, so the best available anchor is
+/// the last instruction in the node — that is the last thing the programmer
+/// wrote before control ran out. A node with no instructions falls back to the
+/// node's own location.
+fn loc_of(proc: &Procdesc, node: NodeId) -> Loc {
+    let node = proc.node(node);
+    node.instrs
+        .last()
+        .map(|instr| match instr {
+            Instr::Load { loc, .. }
+            | Instr::Store { loc, .. }
+            | Instr::Prune { loc, .. }
+            | Instr::Call { loc, .. }
+            | Instr::Metadata { loc, .. } => *loc,
+        })
+        .unwrap_or(node.loc)
 }
 
 /// Build the finding. Given, so that the exercise stays about the analysis.

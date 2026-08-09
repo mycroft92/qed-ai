@@ -47,7 +47,7 @@ use crate::Checker;
 
 pub const DEAD_STORE: IssueType = IssueType {
     id: "dead-store",
-    severity: Severity::Warning,
+    severity: Severity::P1,
     category: "correctness",
     summary: "a value is written to a variable that is never read afterwards",
     default_on: true,

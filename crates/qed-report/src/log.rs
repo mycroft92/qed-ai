@@ -124,7 +124,7 @@ mod tests {
 
     const TYPE: IssueType = IssueType {
         id: "test-issue",
-        severity: Severity::Warning,
+        severity: Severity::P1,
         category: "correctness",
         summary: "a test issue",
         default_on: true,

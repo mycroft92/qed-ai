@@ -13,6 +13,7 @@ qed-absint.workspace = true
 qed-report.workspace = true
 qed-summaries.workspace = true
 qed-checkers.workspace = true
+tracing.workspace = true
 
 [dev-dependencies]
 qed-textual.workspace = true

@@ -90,7 +90,7 @@ use qed_checkers::Checker;
 /// contact with a real codebase.
 pub const UNUSED_PARAMETER: IssueType = IssueType {
     id: "unused-parameter",
-    severity: Severity::Advice,
+    severity: Severity::P1,
     category: "maintainability",
     summary: "TODO",
     default_on: false,

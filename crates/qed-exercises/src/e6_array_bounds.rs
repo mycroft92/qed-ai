@@ -100,7 +100,7 @@ use qed_checkers::Checker;
 
 pub const ARRAY_BOUNDS: IssueType = IssueType {
     id: "array-out-of-bounds",
-    severity: Severity::Error,
+    severity: Severity::P1,
     category: "correctness",
     summary: "TODO",
     default_on: true,

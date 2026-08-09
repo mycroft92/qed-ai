@@ -99,7 +99,7 @@ use qed_checkers::Checker;
 
 pub const DIVIDE_BY_ZERO: IssueType = IssueType {
     id: "divide-by-zero",
-    severity: Severity::Error,
+    severity: Severity::P1,
     category: "correctness",
     summary: "TODO",
     default_on: true,

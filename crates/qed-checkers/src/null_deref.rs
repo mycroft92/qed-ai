@@ -46,7 +46,7 @@ use crate::Checker;
 
 pub const NULL_DEREF: IssueType = IssueType {
     id: "null-dereference",
-    severity: Severity::Error,
+    severity: Severity::P1,
     category: "correctness",
     summary: "a pointer known to be null is dereferenced",
     default_on: true,

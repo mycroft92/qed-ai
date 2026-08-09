@@ -13,6 +13,7 @@
 //! `Summary` when the first interprocedural checker needs one.
 
 pub mod liveness;
+pub mod missing_return;
 pub mod null_deref;
 
 use qed_ir::Procdesc;
@@ -141,6 +142,7 @@ fn no_flush(_: &Cache, _: &SummaryStore, _: &ProcId) -> bool {
 /// Every checker the binary knows about.
 pub const REGISTRY: &[Registered] = &[
     Registered::of::<liveness::Liveness>(),
+    Registered::of::<missing_return::MissingReturn>(),
     Registered::with_summary::<null_deref::NullDeref>(),
 ];
 

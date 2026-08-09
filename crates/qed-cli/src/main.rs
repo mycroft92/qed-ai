@@ -137,7 +137,7 @@ fn checkers(args: &[String]) -> ExitCode {
         Some("list") | None => {
             for checker in qed_checkers::REGISTRY {
                 println!(
-                    "{:<12} {:<10} {}",
+                    "{:<16} {:<10} {}",
                     checker.name,
                     checker.soundness.to_string(),
                     checker.summary

@@ -99,7 +99,7 @@ use qed_checkers::Checker;
 
 pub const CONSTANT_CONDITION: IssueType = IssueType {
     id: "constant-condition",
-    severity: Severity::Warning,
+    severity: Severity::P1,
     category: "correctness",
     summary: "TODO",
     default_on: true,

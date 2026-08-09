@@ -415,7 +415,7 @@ Line by line:
 
 - **`reader.c:7:10`** — where. Paths are shortened against your working
   directory in text output and kept absolute in JSON.
-- **`error`** — severity: `error`, `warning`, or `advice`.
+- **`P1`** — priority: `P1` highest offenders, `P2` minor offences, `P3` warnings.
 - **`null-deref`** — which checker.
 - **`[null-dereference]`** — the issue type. This is the stable id to use in
   suppressions and CI config; it never changes meaning.
@@ -451,8 +451,9 @@ needs nothing but the report, even if the source has since moved.
 
 ```bash
 $ qed checkers list
-liveness     sound      finds stores whose value is never read
-null-deref   heuristic  finds dereferences of pointers known to be null
+liveness         sound      finds stores whose value is never read
+missing-return   sound      finds value-returning procedures that can fall off the end
+null-deref       heuristic  finds dereferences of pointers known to be null
 
 $ qed checkers describe null-deref
 null-deref  —  finds dereferences of pointers known to be null
@@ -468,6 +469,16 @@ an error code was ignored, or an update landed after the last read.
 
 Sound with respect to the IR: a variable whose address escapes is treated as
 always live, so it under-reports rather than over-reports.
+
+### `missing-return` — falling off the end
+
+A value-returning procedure with a path that reaches the end without a
+`return`. The frontend already lowers that to `unreachable`, so the analysis
+exists only to decide whether such a node is *reachable* — a branch the
+analysis can refute must not be reported.
+
+Sound with respect to the IR: reachability is over-approximated, so silence is
+a guarantee and the errors run towards false positives.
 
 ### `null-deref` — null dereference
 

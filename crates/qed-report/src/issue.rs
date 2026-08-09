@@ -9,24 +9,32 @@ use qed_ir::{Loc, Procname};
 use serde::Serialize;
 use std::fmt;
 
-/// How much a reader should let a finding ruin their day.
+/// How urgently a finding should be dealt with.
+///
+/// Ordered, and the order is the declaration order: `P1 < P2 < P3`, so sorting
+/// a report puts the worst first and `count_at_least(P2)` counts P1s and P2s.
+///
+/// This is a **priority**, not a classification of the defect. "How bad is this
+/// kind of bug in general" is a property of the [`IssueType`]; this is what a
+/// reader should do about *this* finding, and it is the field a triage workflow
+/// and a CI gate both key on.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
-    /// Almost certainly a bug.
-    Error,
-    /// Suspicious; a reader should look.
-    Warning,
-    /// Worth knowing, not worth blocking on.
-    Advice,
+    /// Highest offenders. Fix before shipping.
+    P1,
+    /// Minor offences. Worth fixing, not worth blocking on.
+    P2,
+    /// Warnings. Worth knowing about.
+    P3,
 }
 
 impl fmt::Display for Severity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Severity::Error => "error",
-            Severity::Warning => "warning",
-            Severity::Advice => "advice",
+            Severity::P1 => "P1",
+            Severity::P2 => "P2",
+            Severity::P3 => "P3",
         })
     }
 }

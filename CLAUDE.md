@@ -292,7 +292,7 @@ process forking and no serialization cost inside a run.
 
 ### Reporting
 
-`IssueType` registry (id, severity, category, docs, default-on), `IssueLog` with
+`IssueType` registry (id, priority P1/P2/P3, category, docs, default-on), `IssueLog` with
 deduplication and source anchoring, config-driven filters and suppressions, and
 output as both JSON and **SARIF** — SARIF from day one, for CI and IDE
 integration.

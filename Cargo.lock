@@ -392,6 +392,7 @@ dependencies = [
  "qed-report",
  "qed-summaries",
  "qed-textual",
+ "tracing",
 ]
 
 [[package]]

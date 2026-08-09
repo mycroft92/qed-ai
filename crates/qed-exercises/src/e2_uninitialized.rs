@@ -135,7 +135,7 @@ use qed_checkers::Checker;
 
 pub const UNINITIALIZED_READ: IssueType = IssueType {
     id: "uninitialized-read",
-    severity: Severity::Error, // TODO: defend this, or change it
+    severity: Severity::P1, // TODO: defend this, or change it
     category: "correctness",
     summary: "TODO",
     default_on: true,

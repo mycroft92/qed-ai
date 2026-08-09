@@ -229,7 +229,7 @@ mod tests {
 
     const TYPE: IssueType = IssueType {
         id: "dead-store",
-        severity: Severity::Warning,
+        severity: Severity::P1,
         category: "correctness",
         summary: "a value is written and never read",
         default_on: true,
