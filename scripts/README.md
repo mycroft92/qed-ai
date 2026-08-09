@@ -104,6 +104,19 @@ was live, and the store is correctly not reported.
 Add `--raw` to see the unfiltered log lines, or name a different checker with
 `--checkers`.
 
+The script is a thin wrapper over a flag on the binary, so this works too:
+
+```bash
+qed --trace read_through_alias analyze --checkers liveness out.qed
+```
+
+`--trace` scopes the engine's per-instruction dump to one procedure — via a
+span-field filter, so nothing has to be grepped out — and implies
+`--sequential`, because interleaved traces from several procedures are
+unreadable. Scoping matters: at `trace` the engine emits a line per instruction
+per iteration, which over a whole module is tens of thousands of lines with the
+interesting twenty somewhere in the middle.
+
 ## The incremental demo
 
 ```bash

@@ -126,6 +126,13 @@ pub struct Options {
     pub color: Option<bool>,
     /// Emit the version banner once the subscriber is up.
     pub banner: bool,
+    /// Dump the abstract state around every instruction of one procedure.
+    ///
+    /// Scoped to a single procedure on purpose: at `trace` the fixpoint engine
+    /// emits a line per instruction per iteration, and over a whole module that
+    /// is tens of thousands of lines with the interesting twenty somewhere in
+    /// the middle.
+    pub trace_procedure: Option<String>,
 }
 
 impl Options {
@@ -162,6 +169,10 @@ impl Options {
                     options.file = Some(PathBuf::from(value("--log-file")?));
                     at += 1;
                 }
+                "--trace" => {
+                    options.trace_procedure = Some(value("--trace")?);
+                    at += 1;
+                }
                 "--color" => options.color = Some(true),
                 "--no-color" => options.color = Some(false),
                 "--banner" => options.banner = true,
@@ -172,6 +183,8 @@ impl Options {
                         options.format = format.parse()?;
                     } else if let Some(path) = other.strip_prefix("--log-file=") {
                         options.file = Some(PathBuf::from(path));
+                    } else if let Some(name) = other.strip_prefix("--trace=") {
+                        options.trace_procedure = Some(name.to_string());
                     } else {
                         rest.push(args[at].clone());
                     }
@@ -190,6 +203,21 @@ impl Options {
     /// default, and `-v` raises whichever of those applied. That ordering
     /// matches `docs/CLI.md`: defaults, then environment, then command line.
     fn filter(&self) -> EnvFilter {
+        // `--trace <proc>` turns the fixpoint engine all the way up, but only
+        // inside the span for that procedure. `EnvFilter` can match on a span's
+        // fields, and the engine opens `fixpoint{procedure = ...}` around every
+        // analysis, so the whole thing is one directive rather than a filter
+        // the CLI has to apply itself.
+        if let Some(procedure) = &self.trace_procedure {
+            let base = self
+                .level
+                .unwrap_or_default()
+                .increase(self.verbose)
+                .as_str();
+            return EnvFilter::new(format!(
+                "{base},qed_absint::fixpoint[fixpoint{{procedure={procedure}}}]=trace"
+            ));
+        }
         if let Some(level) = self.level {
             return EnvFilter::new(level.increase(self.verbose).as_str());
         }
@@ -263,6 +291,8 @@ pub fn init(options: &Options) -> Result<(), String> {
 pub const USAGE: &str = "\
 global logging options:
   -v, --verbose            raise verbosity one level (repeatable)
+      --trace <procedure>  dump the abstract state around every instruction of
+                           one procedure (implies --sequential)
       --log-level <level>  error | warn | info | debug | trace  [default: warn]
       --log-format <fmt>   text | compact | json                [default: text]
       --log-file <path>    write logs here instead of stderr

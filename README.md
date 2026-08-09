@@ -358,12 +358,26 @@ qed --banner --log-format json analyze file.qed
 qed --log-file run.log analyze file.qed
 
 QED_LOG=warn,qed_driver=debug qed analyze *.qed      # per-crate filters
-QED_LOG=qed_absint::fixpoint=trace qed analyze f.qed # why did it conclude that?
 ```
 
-That last one is the tool for "why did the analyzer decide *that*". It prints
-the abstract state before and after every instruction, plus every widening and
-narrowing step at every loop head.
+For "why did it conclude *that*", there is a dedicated flag:
+
+```bash
+qed --trace read_setting analyze file.qed
+```
+
+It prints the abstract state around every instruction of one procedure, plus
+every widening and narrowing step at its loop heads:
+
+```
+TRACE exec at=1 instr=Call { ret: Some(%n0), callee: Const(Fun(get_default)) } state=({%n0 ↦ Null}, {&p ↦ ⊤})
+TRACE exec at=2 instr=Store { lhs: Lvar(&p), rhs: Var(%n0) }                   state=({%n0 ↦ Null}, {&p ↦ Null})
+```
+
+It is scoped to one procedure and implies `--sequential`, because at this level
+the engine emits a line per instruction per iteration and interleaved traces
+from several procedures are unreadable. `./scripts/trace.sh <file> <procedure>`
+wraps it and trims the repeated span fields.
 
 ---
 

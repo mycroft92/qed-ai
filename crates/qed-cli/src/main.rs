@@ -36,6 +36,9 @@ commands:
         --jobs <n>           worker threads      [default: available cores]
         --sequential         analyze one component at a time
 
+      See also the global --trace <procedure>, which dumps the abstract state
+      around every instruction of one procedure.
+
   checkers list
       list the checkers, their soundness, and what they report
 
@@ -86,7 +89,7 @@ fn main() -> ExitCode {
 
     match args.first().map(String::as_str) {
         Some("check") => check(&args[1..]),
-        Some("analyze") => analyze::run(&args[1..]),
+        Some("analyze") => analyze::run(&args[1..], &options),
         Some("checkers") => checkers(&args[1..]),
         Some("version") => {
             let build = version::Build::current();

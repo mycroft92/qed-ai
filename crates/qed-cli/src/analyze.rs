@@ -83,7 +83,7 @@ enum Format {
     Json,
 }
 
-pub fn run(args: &[String]) -> ExitCode {
+pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
     let mut options = Options::default();
     let mut paths: Vec<&str> = Vec::new();
     let mut at = 0;
@@ -180,6 +180,13 @@ pub fn run(args: &[String]) -> ExitCode {
         error!("no input files");
         eprintln!("qed: nothing to analyze");
         return exit::tool_error();
+    }
+
+    // Tracing one procedure is unreadable when several are in flight: the
+    // engine's lines interleave and nothing marks where one analysis ends.
+    if logging.trace_procedure.is_some() && !options.sequential {
+        options.sequential = true;
+        info!("--trace implies --sequential");
     }
 
     let Some(checkers) = select(&options) else {

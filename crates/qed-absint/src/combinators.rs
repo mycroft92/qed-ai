@@ -12,12 +12,13 @@
 use crate::domain::{AbstractDomain, HasTop, LatticeValue};
 use imbl::{HashMap, HashSet};
 use std::fmt::Debug;
+use std::fmt;
 use std::hash::Hash;
 
 // ---------------------------------------------------------------------- Lifted
 
 /// Adds a fresh bottom below `T`, for a `T` that has no natural least element.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Lifted<T> {
     Bottom,
     Value(T),
@@ -60,7 +61,7 @@ impl<T: LatticeValue> LatticeValue for Lifted<T> {
 // ------------------------------------------------------------------------ Pair
 
 /// Two domains tracked side by side, ordered componentwise.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Pair<A, B> {
     pub first: A,
     pub second: B,
@@ -111,7 +112,7 @@ impl<A: LatticeValue, B: LatticeValue> LatticeValue for Pair<A, B> {
 ///
 /// For the opposite reading — a missing key means top, and the empty map is
 /// the *greatest* element — use [`InvertedMap`].
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct MapDomain<K: Eq + Hash + Clone, V> {
     entries: HashMap<K, V>,
 }
@@ -237,7 +238,7 @@ where
 /// This is the reading for "constraints we have collected". Liveness, taint,
 /// and must-alias analyses want it; may-analyses generally want
 /// [`MapDomain`].
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct InvertedMap<K: Eq + Hash + Clone, V> {
     entries: HashMap<K, V>,
 }
@@ -333,7 +334,7 @@ where
 /// A set ordered by inclusion: bottom is empty, join is union.
 ///
 /// The may-reading — "any of these might hold".
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FiniteSet<T: Eq + Hash + Clone> {
     items: HashSet<T>,
 }
@@ -413,7 +414,7 @@ impl<T: Eq + Hash + Clone + Debug + Send + Sync> LatticeValue for FiniteSet<T> {
 ///
 /// The must-reading — "all of these definitely hold". Definite-assignment and
 /// must-alias analyses want this.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct InvertedSet<T: Eq + Hash + Clone> {
     items: HashSet<T>,
 }
@@ -480,7 +481,7 @@ impl<T: Eq + Hash + Clone + Debug + Send + Sync> LatticeValue for InvertedSet<T>
 ///
 /// The shape of constant propagation, nullness, and any other "exactly one
 /// thing, or we do not know" property.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum Flat<T> {
     Bottom,
     Value(T),
@@ -589,5 +590,107 @@ impl LatticeValue for BooleanOr {
     }
     fn widen(prev: &Self, next: &Self, _n: u32) -> Self {
         LatticeValue::join(prev, next)
+    }
+}
+
+
+// ------------------------------------------------------------------- printing
+//
+// The derived `Debug` for these prints `FiniteSet { items: {&x} }` — the
+// wrapper's name, repeated on every line of a per-instruction trace, around the
+// one part anybody wanted. These impls print the *value*: `{&x, &p}`, `⊥`,
+// `{x ↦ 1}`. Cheaper to read in a log, in a test failure, and in an assertion
+// message.
+//
+// Collections are **sorted** before printing. `imbl`'s hash maps and sets do
+// not iterate in a stable order, so an unsorted dump differs between runs of
+// the same analysis over the same program — which makes two traces impossible
+// to diff, and that is usually exactly what someone is trying to do with them.
+
+fn sorted<I: Iterator<Item = String>>(items: I) -> Vec<String> {
+    let mut out: Vec<String> = items.collect();
+    out.sort();
+    out
+}
+
+impl<T: fmt::Debug> fmt::Debug for Lifted<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Lifted::Bottom => f.write_str("⊥"),
+            Lifted::Value(inner) => inner.fmt(f),
+        }
+    }
+}
+
+impl<T: fmt::Debug> fmt::Debug for Flat<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Flat::Bottom => f.write_str("⊥"),
+            Flat::Top => f.write_str("⊤"),
+            Flat::Value(inner) => inner.fmt(f),
+        }
+    }
+}
+
+impl<A: fmt::Debug, B: fmt::Debug> fmt::Debug for Pair<A, B> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "({:?}, {:?})", self.first, self.second)
+    }
+}
+
+impl<T: Eq + Hash + Clone + fmt::Debug> fmt::Debug for FiniteSet<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{{{}}}",
+            sorted(self.items.iter().map(|item| format!("{item:?}"))).join(", ")
+        )
+    }
+}
+
+/// Ordered by *reverse* inclusion, so the marker says which reading applies —
+/// `⊓{a, b}` is "both of these definitely hold", not "one of these may".
+impl<T: Eq + Hash + Clone + fmt::Debug> fmt::Debug for InvertedSet<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "⊓{{{}}}",
+            sorted(self.items.iter().map(|item| format!("{item:?}"))).join(", ")
+        )
+    }
+}
+
+impl<K: Eq + Hash + Clone + fmt::Debug, V: fmt::Debug> fmt::Debug for MapDomain<K, V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{{{}}}",
+            sorted(
+                self.entries
+                    .iter()
+                    .map(|(key, value)| format!("{key:?} ↦ {value:?}"))
+            )
+            .join(", ")
+        )
+    }
+}
+
+/// A missing key means top here, so an empty map is *no constraints at all*
+/// rather than nothing known — worth distinguishing at a glance.
+impl<K: Eq + Hash + Clone + fmt::Debug, V: fmt::Debug> fmt::Debug for InvertedMap<K, V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.entries.is_empty() {
+            return f.write_str("⊤{}");
+        }
+        write!(
+            f,
+            "⊤{{{}}}",
+            sorted(
+                self.entries
+                    .iter()
+                    .map(|(key, value)| format!("{key:?} ↦ {value:?}"))
+            )
+            .join(", ")
+        )
     }
 }

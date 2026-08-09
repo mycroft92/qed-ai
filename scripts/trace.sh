@@ -66,26 +66,27 @@ esac
 
 qed="$(qed_bin)"
 
+# `--trace` scopes the engine's per-instruction dump to one procedure — via a
+# span-field filter, so nothing has to be grepped out afterwards — and implies
+# --sequential. All this script adds on top is trimming the span fields that
+# repeat identically on every line.
 set +e
-QED_LOG=qed_absint::fixpoint=trace \
-  "$qed" --log-format=compact --no-color analyze --sequential \
+"$qed" --log-format=compact --no-color --trace "$procedure" analyze \
   ${extra[@]+"${extra[@]}"} "$ir" >/dev/null 2>"$ir.trace"
 set -e
 
 if ! grep -q "procedure=$procedure" "$ir.trace"; then
   echo "no trace for \`$procedure\`. Procedures in this IR:" >&2
-  grep -oE 'procedure=[A-Za-z0-9_:<>]+' "$ir.trace" | sed 's/procedure=/  /' | sort -u >&2
+  "$qed" check --print "$ir" 2>/dev/null \
+    | grep -oE '^define [A-Za-z0-9_:<>]+' | sed 's/define /  /' | sort -u >&2
   rm -f "$ir.trace"
   exit 1
 fi
 
 if [ "$raw" -eq 1 ]; then
-  grep "procedure=$procedure" "$ir.trace"
+  cat "$ir.trace"
 else
-  # Keep the step, the instruction, and the resulting state; drop the span
-  # fields that repeat on every line.
-  grep "procedure=$procedure" "$ir.trace" \
-    | sed 's/^[0-9TZ:.-]* *//' \
+  sed 's/^[0-9TZ:.-]* *//' "$ir.trace" \
     | sed 's/ *procedure=.*$//' \
     | sed 's/fixpoint:node: //' \
     | sed 's/fixpoint:component: //' \
