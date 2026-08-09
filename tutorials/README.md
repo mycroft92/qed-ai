@@ -5,12 +5,14 @@ reference documents in [`docs/`](../docs) explain the machinery these use.
 
 | | | |
 |---|---|---|
+| 0 | [What you need to know first](00-background.md) | The background to have, in the order to get it — and what no textbook covers |
 | 1 | [Writing a domain](01-writing-a-domain.md) | A lattice, the five operations, and the laws that keep it honest |
 | 2 | [Writing a checker](02-writing-a-checker.md) | Turning a domain into findings, using liveness as the worked example |
 | 3 | [A checker from scratch](03-a-checker-from-scratch.md) | Build one end to end: unused-parameter, about sixty lines |
 
 ## Which document do I want?
 
+- **"What should I read before any of this?"** — [tutorial 0](00-background.md).
 - **"How do I add a check?"** — start at tutorial 2, then 3.
 - **"Why does my analysis lose precision in loops?"** — [`docs/FIXPOINT.md`](../docs/FIXPOINT.md).
 - **"What does joining actually throw away?"** — [`docs/LATTICES.md`](../docs/LATTICES.md).

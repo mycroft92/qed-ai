@@ -349,6 +349,8 @@ narrowing step at every loop head.
 
 Start with [`tutorials/`](tutorials):
 
+0. [What you need to know first](tutorials/00-background.md) — the background
+   worth having, in the order to get it, and the parts you can defer.
 1. [Writing a domain](tutorials/01-writing-a-domain.md) — a lattice, five
    operations, and the laws that keep it honest.
 2. [Writing a checker](tutorials/02-writing-a-checker.md) — turning a domain
