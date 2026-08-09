@@ -278,8 +278,23 @@ bugs interprocedural analysis exists to catch.
 recomputed summary matches the cached one — which is almost always immediately,
 because most edits do not change what a function promises its callers.
 
-**`--require-warm` matters.** Without it, a missing cache silently becomes a
-full analysis inside a PR job. That is how people end up disabling the check.
+**The spec does not make a run incremental — `--cache` does.** This is worth
+being clear about, because it is the same `build.json` in both workflows.
+The spec describes what was compiled and how it links; it says nothing about
+what changed. Pass a spec with no cache and you get a full analysis of every
+artifact, which is correct but slow. QED says so rather than leaving you to
+notice from the clock:
+
+```
+qed: analyzed 892 procedure(s) in full — no `--cache`, so nothing
+     was reused and nothing was saved. The spec describes the build; it is
+     `--cache <path>` that makes a run incremental.
+```
+
+**`--require-warm` matters.** `--cache` alone still falls back to a full run
+when the cache turns out to be empty — a cold cache in a PR job silently
+becomes a forty-minute run, which is how people end up disabling the check.
+`--require-warm` makes that a failure instead.
 
 ### Moving the cache between machines
 

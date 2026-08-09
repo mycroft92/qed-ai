@@ -273,3 +273,43 @@ fn errors_only_has_exactly_one_spelling() {
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("unknown option"), "{text}");
 }
+
+#[test]
+fn a_full_run_says_that_it_was_one() {
+    // Forgetting `--cache` in a PR job is the easy mistake and the expensive
+    // one: the spec is the same file for a nightly full build and an
+    // incremental check, so nothing about passing it implies incrementality.
+    // Saying nothing let a CI job quietly take the slow path forever.
+    if common::unavailable() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("qed-spec-nocache-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let spec = write_project(&dir);
+    let spec_arg = spec.display().to_string();
+
+    assert!(
+        Command::new(qed())
+            .args(["build", "--spec", &spec_arg])
+            .output()
+            .expect("qed build")
+            .status
+            .success()
+    );
+
+    let (uncached, _) = run(&["analyze", "--spec", &spec_arg]);
+    assert!(
+        uncached.contains("in full") && uncached.contains("--cache"),
+        "an uncached run should say so:\n{uncached}"
+    );
+
+    let cache = dir.join("qed.cache");
+    let (cached, _) = run(&["analyze", "--spec", &spec_arg, "--cache", &cache.display().to_string()]);
+    assert!(
+        !cached.contains("in full"),
+        "a cached run should not be nagged:\n{cached}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

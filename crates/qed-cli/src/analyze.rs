@@ -311,6 +311,7 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
     let mut modules: Vec<Module> = Vec::new();
     let mut incremental = false;
     let mut converged = true;
+    let mut analyzed_total = 0usize;
 
     for (artifact, units) in &groups {
         let span = info_span!("artifact", id = %artifact.id, units = units.len());
@@ -403,6 +404,7 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
             "some summaries did not stabilize; findings resting on them are guesses"
         );
     }
+    analyzed_total += outcome.procedures_analyzed;
     info!(
         analyzed = outcome.procedures_analyzed,
         waves = outcome.waves,
@@ -448,6 +450,22 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
 
     if tool_error && modules.is_empty() {
         return exit::tool_error();
+    }
+
+    // A run with no cache is a *full* run, and until now it said nothing at
+    // all — while a run with an empty cache at least warned. That is backwards:
+    // forgetting `--cache` entirely is the easier mistake and the more
+    // expensive one, and a PR job silently taking the nightly-build path is
+    // how people end up switching the check off.
+    //
+    // Said only for `--spec`, because a spec means a captured build, which
+    // means a run that will happen again. Single-file mode is interactive and
+    // does not need telling.
+    if options.cache.is_none() && spec_path.is_some() {
+        info!(analyzed = analyzed_total, "full analysis; no cache");
+        eprintln!(
+            "qed: analyzed {analyzed_total} procedure(s) in full — no `--cache`, so nothing\n     was reused and nothing was saved. The spec describes the build; it is\n     `--cache <path>` that makes a run incremental."
+        );
     }
 
     log.anchor_by(|issue| source_of.get(&issue.procedure.to_string()).copied());
