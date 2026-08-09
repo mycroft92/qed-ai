@@ -100,8 +100,21 @@ void FunctionLowering::stmt(const Stmt *S) {
     return switchStmt(cast<SwitchStmt>(S));
   case Stmt::LabelStmtClass:
     return labelStmt(cast<LabelStmt>(S));
-  case Stmt::GotoStmtClass:
-    return terminate("jmp #" + labelNode(cast<GotoStmt>(S)->getLabel()));
+  case Stmt::GotoStmtClass: {
+    const LabelDecl *Target = cast<GotoStmt>(S)->getLabel();
+    // Leaving a block ends the lifetime of everything it declared, however you
+    // leave it. `break` and `continue` already unwind; so does `return`. A
+    // `goto` differs only in that its target depth comes from a pre-pass rather
+    // than from a stack of enclosing loops.
+    //
+    // A jump *into* a deeper scope unwinds nothing: the recorded depth is then
+    // greater than the current one and `unwindScopesTo` does nothing, which is
+    // right — entering a scope is `var_begin`'s business, not this.
+    auto Found = LabelDepths.find(Target);
+    if (Found != LabelDepths.end())
+      unwindScopesTo(Found->second, S->getBeginLoc());
+    return terminate("jmp #" + labelNode(Target));
+  }
   case Stmt::ReturnStmtClass:
     return returnStmt(cast<ReturnStmt>(S));
   case Stmt::NullStmtClass:
@@ -128,6 +141,27 @@ void FunctionLowering::stmt(const Stmt *S) {
 }
 
 void FunctionLowering::openScope() { Scopes.emplace_back(); }
+
+void FunctionLowering::recordLabelDepths(const Stmt *S, size_t Depth) {
+  if (!S)
+    return;
+
+  if (const auto *Label = dyn_cast<LabelStmt>(S)) {
+    LabelDepths[Label->getDecl()] = Depth;
+    recordLabelDepths(Label->getSubStmt(), Depth);
+    return;
+  }
+
+  // Mirror `openScope`: a compound statement opens one, and a `for` opens one
+  // of its own for the initializer. Any divergence here unwinds the wrong
+  // number of levels, silently.
+  size_t Inner = Depth;
+  if (isa<CompoundStmt>(S) || isa<ForStmt>(S))
+    ++Inner;
+
+  for (const Stmt *Child : S->children())
+    recordLabelDepths(Child, Inner);
+}
 
 void FunctionLowering::emitScopeExit(size_t Index, SourceLocation SLoc) {
   const std::vector<std::string> &Vars = Scopes[Index];
@@ -1319,6 +1353,7 @@ std::string FunctionLowering::lowerWithCaptures(
   NameUses.clear();
   Loops.clear();
   Scopes.clear();
+  LabelDepths.clear();
   LabelNodes.clear();
   Captures = Bindings;
   Captured = CaptureDecls;
@@ -1374,6 +1409,12 @@ std::string FunctionLowering::lowerWithCaptures(
     fail("variadic functions are not modelled");
     return {};
   }
+
+  // Before lowering: work out how many scopes are open at each label, so a
+  // forward `goto` knows how far to unwind when it is emitted. The body itself
+  // is a `CompoundStmt`, and `stmt` will open a scope for it, so start at zero
+  // and let the walk count that one.
+  recordLabelDepths(FD->getBody(), 0);
 
   Cur = newNode("entry", "start");
   stmt(FD->getBody());

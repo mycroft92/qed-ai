@@ -180,6 +180,20 @@ private:
   void openScope();
   /// Close the innermost scope, emitting `exit_scope` for what it declared.
   void closeScope(clang::SourceLocation SLoc);
+
+  /// How many scopes are open at each label, worked out before lowering.
+  ///
+  /// A `goto` leaves every scope between where it is and where its label is,
+  /// and C says those lifetimes end — the same rule `break`, `continue` and
+  /// `return` already follow. But a *forward* `goto` names a label that has not
+  /// been lowered yet, so the depth cannot be read off the scope stack when the
+  /// jump is emitted. This pre-pass walks the body once and records it.
+  ///
+  /// It must count exactly what `openScope` counts: every `CompoundStmt`, and
+  /// the synthetic scope a `for` opens for its initializer. Counting anything
+  /// else unwinds the wrong number of levels.
+  std::map<const clang::LabelDecl *, size_t> LabelDepths;
+  void recordLabelDepths(const clang::Stmt *S, size_t Depth);
   /// Emit `exit_scope` for every scope inner to `Depth`, innermost first,
   /// without popping. Used before a jump that leaves several scopes at once.
   void unwindScopesTo(size_t Depth, clang::SourceLocation SLoc);

@@ -1,0 +1,192 @@
+.language = c
+.source = "goto.c"
+
+declare free_it(&p0 : *void) : void !11:6
+
+declare acquire() : *void !12:7
+
+define cleanup_ladder(&n : i32) : i32 !18:5 {
+  local &a : *void;
+  local &b : *void;
+
+  #entry [start]:
+    var_begin &a : *void !19:9
+    %n0 = call acquire() : *void !19:13
+    store &a <- %n0 : *void !19:13
+    %n1 = load &a : *void !20:8
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] !%n1 !20:7
+    jmp #label_err_a
+
+  #if_else_1 [prune]:
+    prune [if] not !%n1 !20:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    var_begin &b : *void !22:11
+    %n2 = call acquire() : *void !22:15
+    store &b <- %n2 : *void !22:15
+    %n3 = load &b : *void !23:10
+    jmp #if_then_3, #if_else_4
+
+  #if_then_3 [prune]:
+    prune [if] !%n3 !23:9
+    exit_scope &b !23:13
+    jmp #label_err_b
+
+  #if_else_4 [prune]:
+    prune [if] not !%n3 !23:9
+    jmp #if_join_5
+
+  #if_join_5 [join]:
+    %n4 = load &n : i32 !24:9
+    jmp #if_then_6, #if_else_7
+
+  #if_then_6 [prune]:
+    prune [if] %n4 < 0 !24:9
+    exit_scope &b !24:16
+    jmp #label_err_b
+
+  #if_else_7 [prune]:
+    prune [if] not %n4 < 0 !24:9
+    jmp #if_join_8
+
+  #if_join_8 [join]:
+    %n5 = load &b : *void !25:13
+    call free_it(%n5 : *void) : void !25:5
+    exit_scope &b !26:3
+    %n6 = load &a : *void !27:11
+    call free_it(%n6 : *void) : void !27:3
+    exit_scope &a !28:3
+    ret 0
+
+  #label_err_b [join]:
+    %n7 = load &a : *void !31:11
+    call free_it(%n7 : *void) : void !31:3
+    exit_scope &a !32:3
+    ret -2
+
+  #label_err_a [join]:
+    exit_scope &a !34:3
+    ret -1
+}
+
+define retry_loop(&n : i32) : i32 !41:5 {
+  local &tries : i32;
+
+  #entry [start]:
+    var_begin &tries : i32 !42:7
+    store &tries <- 0 : i32 !42:15
+    jmp #label_retry
+
+  #label_retry [join]:
+    %n0 = load &tries : i32 !44:11
+    store &tries <- %n0 + 1 : i32 !44:3
+    %n1 = load &tries : i32 !45:7
+    %n2 = load &n : i32 !45:15
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n1 < %n2 !45:7
+    jmp #label_retry
+
+  #if_else_1 [prune]:
+    prune [if] not %n1 < %n2 !45:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    %n3 = load &tries : i32 !46:10
+    exit_scope &tries !46:3
+    ret %n3
+}
+
+define two_levels(&n : i32) : i32 !51:5 {
+  local &outer : i32;
+  local &mid : i32;
+  local &inner : i32;
+
+  #entry [start]:
+    var_begin &outer : i32 !52:7
+    %n0 = load &n : i32 !52:15
+    store &outer <- %n0 : i32 !52:15
+    var_begin &mid : i32 !54:9
+    %n1 = load &n : i32 !54:15
+    store &mid <- %n1 * 2 : i32 !54:15
+    var_begin &inner : i32 !56:11
+    %n2 = load &n : i32 !56:19
+    store &inner <- %n2 * 3 : i32 !56:19
+    %n3 = load &inner : i32 !57:11
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n3 > 100 !57:11
+    exit_scope &inner !57:24
+    exit_scope &mid !57:24
+    jmp #label_done
+
+  #if_else_1 [prune]:
+    prune [if] not %n3 > 100 !57:11
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    %n4 = load &outer : i32 !58:15
+    %n5 = load &inner : i32 !58:23
+    %n6 = load &mid : i32 !58:31
+    store &outer <- %n4 + %n5 + %n6 : i32 !58:7
+    exit_scope &inner !59:5
+    exit_scope &mid !60:3
+    jmp #label_done
+
+  #label_done [join]:
+    %n7 = load &outer : i32 !62:10
+    exit_scope &outer !62:3
+    ret %n7
+}
+
+define irreducible(&n : i32) : i32 !67:5 {
+  local &i : i32;
+
+  #entry [start]:
+    var_begin &i : i32 !68:7
+    store &i <- 0 : i32 !68:11
+    %n0 = load &n : i32 !69:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n0 > 5 !69:7
+    jmp #label_middle
+
+  #if_else_1 [prune]:
+    prune [if] not %n0 > 5 !69:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    jmp #while_head_3
+
+  #while_head_3 [join]:
+    %n1 = load &i : i32 !70:10
+    %n2 = load &n : i32 !70:14
+    jmp #while_body_4, #while_exit_5
+
+  #while_body_4 [prune]:
+    prune [while] %n1 < %n2 !70:10
+    %n3 = load &i : i32 !71:9
+    store &i <- %n3 + 1 : i32 !71:5
+    jmp #label_middle
+
+  #while_exit_5 [prune]:
+    prune [while] not %n1 < %n2 !70:10
+    jmp #while_after_6
+
+  #label_middle [join]:
+    %n4 = load &i : i32 !73:9
+    store &i <- %n4 + 2 : i32 !73:5
+    jmp #while_head_3
+
+  #while_after_6 [join]:
+    %n5 = load &i : i32 !75:10
+    exit_scope &i !75:3
+    ret %n5
+}

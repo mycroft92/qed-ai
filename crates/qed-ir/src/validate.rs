@@ -9,7 +9,7 @@
 //! Diagnostics come back in a deterministic order (procedures, then nodes,
 //! then instructions), so they can be compared against golden files.
 
-use crate::cfg::{Node, NodeKind, Procdesc, Terminator};
+use crate::cfg::{Node, NodeId, NodeKind, Procdesc, Terminator};
 use crate::exp::{Const, Exp};
 use crate::instr::{Instr, Metadata};
 use crate::loc::Loc;
@@ -159,6 +159,94 @@ impl Checker<'_> {
         self.check_variables(proc, name);
         self.check_field_accesses(proc, name);
         self.check_reachability(proc, name);
+        self.check_scope_balance(proc, name);
+    }
+
+    /// Every lifetime that begins must end on every path to an exit.
+    ///
+    /// This is a well-formedness property of the IR, not an analysis: a
+    /// `var_begin` with no matching end on some path means the IR claims a
+    /// local outlives its block, and every consumer downstream inherits that
+    /// claim. Whole checker families — anything reasoning about the lifetime of
+    /// a stack address — are wrong in exactly the places this is wrong.
+    ///
+    /// It exists because a frontend gap here is otherwise **invisible**. Golden
+    /// tests compare emitted IR against checked-in IR, so an absent construct
+    /// is recorded as an absence and never questioned; the Clang plugin failed
+    /// to unwind scopes on `goto` for as long as it emitted scope metadata at
+    /// all, and nothing noticed until someone wrote a `goto` by hand.
+    /// `qed-ir::validate` is a frontend's self-check, and this is the kind of
+    /// thing it is for.
+    ///
+    /// A *may*-analysis, deliberately: one path leaving a lifetime open is a
+    /// defect even if every other path closes it. Reported as a warning rather
+    /// than an error, because such IR is still analyzable — just less precisely
+    /// than it claims to be.
+    fn check_scope_balance(&mut self, proc: &Procdesc, name: Option<Procname>) {
+        use std::collections::{HashMap, HashSet};
+
+        // Forward propagation of "lifetimes open here", joined by union. Small
+        // enough to hand-roll: pulling `qed-absint` in would invert the crate
+        // layering for one check.
+        let mut open: HashMap<NodeId, HashSet<Pvar>> = HashMap::new();
+        let mut worklist = vec![proc.start()];
+        open.insert(proc.start(), HashSet::new());
+
+        while let Some(id) = worklist.pop() {
+            let mut state = open.get(&id).cloned().unwrap_or_default();
+            let node = proc.node(id);
+
+            for instr in &node.instrs {
+                let Instr::Metadata { md, .. } = instr else {
+                    continue;
+                };
+                match md {
+                    Metadata::VariableLifetimeBegins { pvar, .. } => {
+                        state.insert(*pvar);
+                    }
+                    Metadata::VariableLifetimeEnds { pvar } | Metadata::Nullify { pvar } => {
+                        state.remove(pvar);
+                    }
+                    Metadata::ExitScope { pvars } => {
+                        for pvar in pvars {
+                            state.remove(pvar);
+                        }
+                    }
+                    Metadata::Abstract | Metadata::CatchEntry => {}
+                }
+            }
+
+            for successor in node.succs().into_iter().chain(node.exn_succs.iter().copied()) {
+                let entry = open.entry(successor).or_default();
+                let before = entry.len();
+                entry.extend(state.iter().copied());
+                if entry.len() != before || !worklist.contains(&successor) {
+                    if entry.len() != before {
+                        worklist.push(successor);
+                    }
+                }
+            }
+
+            // An exit with anything still open is the defect.
+            if matches!(node.terminator, Terminator::Ret(_) | Terminator::Throw(_))
+                && !state.is_empty()
+            {
+                let mut leaked: Vec<String> =
+                    state.iter().map(|pvar| pvar.to_string()).collect();
+                leaked.sort();
+                self.report(
+                    Severity::Warning,
+                    node.loc,
+                    name,
+                    format!(
+                        "lifetime never ends on this path: {} \
+                         (a frontend that emits `var_begin` must emit a matching \
+                         `exit_scope` on every path out)",
+                        leaked.join(", ")
+                    ),
+                );
+            }
+        }
     }
 
     fn check_signature(&mut self, proc: &Procdesc, name: Option<Procname>) {

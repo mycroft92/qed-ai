@@ -94,11 +94,9 @@ about *reusing* a slot. Nothing consumes it, and a frontend emitting hints no
 consumer reads is the kind of speculative work CLAUDE.md's boundary rule
 exists to prevent. It stays unemitted until a domain asks for it.
 
-**`goto` does not unwind.** Working out which scopes a `goto` leaves requires
-comparing the source scope against the label's, which the lowering does not
-currently track. A missing unwind is conservative for liveness (variables stay
-live longer) but will need fixing before the heap domain trusts `exit_scope` as
-a complete account of stack lifetimes.
+**`goto` did not unwind** — fixed shortly afterwards, and it mattered more than
+this note implied. See
+[`002-goto-did-not-unwind-scopes.md`](002-goto-did-not-unwind-scopes.md).
 
 ## What would break it again
 
