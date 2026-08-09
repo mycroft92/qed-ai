@@ -21,6 +21,25 @@ crate out of `default-members` for exactly that reason.
 | 5 | `e5_divide_by_zero` | intervals, and widening where it matters | 7 |
 | 6 | `e6_array_bounds` | where non-relational domains run out | 8 |
 
+## What is left to you
+
+The plumbing is written: running the fixpoint, checking convergence, walking
+nodes, replaying instructions, constructing findings. What remains is the
+mathematics — and in most exercises it is under thirty lines.
+
+| | You write |
+|---|---|
+| 1 | domain, `initial`, `exec_instr` *(done)* |
+| 2 | domain, `initial`, `exec_instr`, the reporting rule |
+| 3 | one function: which formals are unused |
+| 4 | one function: is this condition constant, and is it worth reporting |
+| 5 | one function: does this divisor count as zero |
+| 6 | two: the bounds rule, and where a variable's type lives |
+
+Each `todo!()` marks one. If you find yourself writing a loop over
+`proc.nodes()`, stop — that part is already there and you are solving the wrong
+problem.
+
 ## How to work one
 
 1. Open the module. Answer the seven specification questions **in prose**,

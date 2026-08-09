@@ -91,8 +91,14 @@
 //!
 //! </details>
 
-use qed_ir::Procdesc;
-use qed_report::{IssueLog, IssueType, Severity, Soundness};
+use qed_absint::cfg::{Forward, ProcCfg};
+use qed_absint::combinators::Lifted;
+use qed_absint::domains::intervals::Interval;
+use qed_absint::domains::scalar::{ScalarAnalysis, ScalarEnv};
+use qed_absint::fixpoint;
+use qed_absint::transfer::TransferFunctions;
+use qed_ir::{BinOp, Exp, Instr, Loc, Procdesc};
+use qed_report::{Issue, IssueLog, IssueType, Severity, Soundness};
 use qed_summaries::SummaryStore;
 
 use qed_checkers::Checker;
@@ -115,8 +121,125 @@ impl Checker for DivideByZero {
     const ISSUE_TYPES: &'static [IssueType] = &[DIVIDE_BY_ZERO];
 
     fn analyze(&self, proc: &Procdesc, _summaries: &SummaryStore, log: &mut IssueLog) {
-        // TODO
-        let _ = (proc, log);
-        todo!("exercise 5")
+        // --- given: plumbing ------------------------------------------------
+        let analysis = ScalarAnalysis::<Forward, Interval>::new(proc);
+        let cfg = Forward::new(proc);
+        let invariants = fixpoint::analyze(&analysis, &cfg);
+        if !invariants.converged() {
+            return;
+        }
+
+        for node in cfg.nodes() {
+            let Some(Lifted::Value(entry)) = invariants.pre(node) else {
+                continue;
+            };
+            // Replay so that each instruction is checked in the state *before*
+            // it runs, then stepped past.
+            let mut state = Lifted::Value(entry.clone());
+            for (index, instr) in cfg.instrs(node).into_iter().enumerate() {
+                if let Lifted::Value(current) = &state {
+                    for (divisor, at) in divisions_in(instr) {
+                        let value = analysis.eval(&current.first, &divisor);
+                        if reports_as_defective(&value) {
+                            report(proc, at, log);
+                        }
+                    }
+                }
+                state = analysis.exec_instr(state, &cfg, node, index, instr);
+            }
+        }
     }
+}
+
+// ---------------------------------------------------------------- your turn
+
+/// TODO — the decision from step 1, question 2.
+///
+/// `value` is the divisor's interval at this program point. Two candidate
+/// rules, and `MATH.md` §5 sets out what each costs:
+///
+/// ```text
+///   (a) certain:  the value IS exactly zero
+///   (b) possible: the value MAY include zero
+/// ```
+///
+/// (b) is the sound one. It also reports every `a / n` where `n` is a
+/// parameter, because an unconstrained parameter is `⊤` and `⊤` may be zero.
+/// Whichever you pick, make `SOUNDNESS` above say the same thing.
+///
+/// `Interval` gives you `as_constant`, `may_be`, and `bounds`.
+fn reports_as_defective(value: &Interval) -> bool {
+    let _ = value;
+    todo!("exercise 5: the reporting rule")
+}
+
+// --- given: plumbing --------------------------------------------------------
+
+/// Every division and remainder in an instruction, with its divisor and where
+/// it is. Division is nested inside expressions rather than being its own
+/// instruction, so this walks them.
+fn divisions_in(instr: &Instr) -> Vec<(Exp, Loc)> {
+    let (exps, loc): (Vec<&Exp>, Loc) = match instr {
+        Instr::Load { exp, loc, .. } => (vec![exp], *loc),
+        Instr::Store { lhs, rhs, loc, .. } => (vec![lhs, rhs], *loc),
+        Instr::Prune { cond, loc, .. } => (vec![cond], *loc),
+        Instr::Call {
+            callee, args, loc, ..
+        } => (
+            std::iter::once(callee)
+                .chain(args.iter().map(|(arg, _)| arg))
+                .collect(),
+            *loc,
+        ),
+        Instr::Metadata { .. } => (Vec::new(), Loc::UNKNOWN),
+    };
+
+    let mut out = Vec::new();
+    for exp in exps {
+        collect_divisors(exp, loc, &mut out);
+    }
+    out
+}
+
+fn collect_divisors(exp: &Exp, loc: Loc, out: &mut Vec<(Exp, Loc)>) {
+    match exp {
+        Exp::BinOp(BinOp::Div | BinOp::Rem, lhs, rhs) => {
+            out.push(((**rhs).clone(), loc));
+            collect_divisors(lhs, loc, out);
+            collect_divisors(rhs, loc, out);
+        }
+        Exp::BinOp(_, lhs, rhs) => {
+            collect_divisors(lhs, loc, out);
+            collect_divisors(rhs, loc, out);
+        }
+        Exp::UnOp(_, inner) | Exp::Cast(_, inner) | Exp::Exn(inner) => {
+            collect_divisors(inner, loc, out)
+        }
+        Exp::Lfield(base, _, _) => collect_divisors(base, loc, out),
+        Exp::Lindex(base, index) => {
+            collect_divisors(base, loc, out);
+            collect_divisors(index, loc, out);
+        }
+        _ => {}
+    }
+}
+
+fn report(proc: &Procdesc, at: Loc, log: &mut IssueLog) {
+    log.report(Issue::new(
+        DivideByZero::NAME,
+        DIVIDE_BY_ZERO,
+        proc.name(),
+        at,
+        "the divisor here can be zero".to_string(),
+        <DivideByZero as Checker>::SOUNDNESS,
+    ));
+}
+
+#[allow(dead_code)]
+fn evaluate(
+    analysis: &ScalarAnalysis<Forward, Interval>,
+    env: &ScalarEnv<Interval>,
+    exp: &Exp,
+) -> Interval {
+    analysis.eval(env, exp)
 }

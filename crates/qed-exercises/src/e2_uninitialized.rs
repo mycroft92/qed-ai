@@ -127,9 +127,14 @@
 //!
 //! </details>
 
-use qed_ir::Procdesc;
-use qed_report::{IssueLog, IssueType, Severity, Soundness};
+use qed_absint::cfg::{Forward, ProcCfg};
+use qed_absint::combinators::{InvertedSet, Lifted};
+use qed_absint::fixpoint;
+use qed_absint::transfer::TransferFunctions;
+use qed_ir::{Exp, Instr, Loc, NodeId, Procdesc, Pvar};
+use qed_report::{Issue, IssueLog, IssueType, Severity, Soundness};
 use qed_summaries::SummaryStore;
+use std::marker::PhantomData;
 
 use qed_checkers::Checker;
 
@@ -145,7 +150,10 @@ pub const UNINITIALIZED_READ: IssueType = IssueType {
 ///
 /// Write it as a type alias, the way `liveness::Live` is. If you cannot name
 /// it in one line, the specification in step 1 is not finished yet.
-pub type Assigned = ();
+///
+/// The two candidates are in scope already; one of them is wrong, and §0.4 of
+/// `MATH.md` says which by looking at the quantifier in the question.
+pub type Assigned = Lifted<InvertedSet<Pvar>>;
 
 #[derive(Default)]
 pub struct UninitializedRead;
@@ -157,19 +165,104 @@ impl Checker for UninitializedRead {
     const ISSUE_TYPES: &'static [IssueType] = &[UNINITIALIZED_READ];
 
     fn analyze(&self, proc: &Procdesc, _summaries: &SummaryStore, log: &mut IssueLog) {
-        // TODO
-        //
-        // The same five steps as liveness:
-        //   1. pick the CFG view
-        //   2. build the transfer function
-        //   3. run the fixpoint
-        //   4. refuse to report if it did not converge
-        //   5. replay each node and report
-        //
-        // Step 5 is where the invariant map is per *node* and the defect is per
-        // *instruction*. `liveness::report_node` shows the replay; note which
-        // direction it walks and why the test comes before the step.
-        let _ = (proc, log);
-        todo!("exercise 2")
+        // --- given: plumbing ------------------------------------------------
+        let cfg = Forward::new(proc);
+        let transfer: AssignedTransfer<Forward> = AssignedTransfer {
+            marker: PhantomData,
+        };
+        let invariants = fixpoint::analyze(&transfer, &cfg);
+        if !invariants.converged() {
+            return;
+        }
+
+        for node in cfg.nodes() {
+            let Some(Lifted::Value(entry)) = invariants.pre(node) else {
+                continue; // unreachable
+            };
+            // The invariant map is per *node*; the defect is per *instruction*.
+            // So replay the node, and because this is a forward analysis the
+            // running state is exactly the state *before* each instruction —
+            // which is what `defect_at` needs.
+            let mut state = Lifted::Value(entry.clone());
+            for instr in cfg.instrs(node) {
+                if let Lifted::Value(assigned) = &state
+                    && let Some((pvar, at)) = defect_at(assigned, instr)
+                {
+                    report(proc, pvar, at, log);
+                }
+                state = transfer.exec_instr(state, &cfg, node, 0, instr);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- your turn
+
+struct AssignedTransfer<C> {
+    marker: PhantomData<fn() -> C>,
+}
+
+impl<C: ProcCfg> TransferFunctions for AssignedTransfer<C> {
+    type Domain = Assigned;
+    type Cfg = C;
+
+    /// TODO — the boundary condition. Which variables are already assigned when
+    /// the procedure starts? `cfg.procdesc()` gets you `attrs.formals`, and
+    /// `PvarKind` tells you what a `Pvar` is.
+    fn initial(&self, _cfg: &Self::Cfg, _entry: NodeId) -> Assigned {
+        todo!("exercise 2: the boundary condition")
+    }
+
+    /// TODO — `f_i(S) = (S ∖ kill(i)) ∪ gen(i)`, with your gen and kill.
+    ///
+    /// Watch the three traps from the doc comment: `store &x <- x + 1`,
+    /// `call f(&x)`, and `store %p <- 1`.
+    fn exec_instr(
+        &self,
+        pre: Assigned,
+        _cfg: &Self::Cfg,
+        _node: NodeId,
+        _index: usize,
+        instr: &Instr,
+    ) -> Assigned {
+        let _ = (pre, instr);
+        todo!("exercise 2: the transfer function")
+    }
+}
+
+/// TODO — the reporting rule.
+///
+/// > report a `load` of `Lvar(v)` when ______
+///
+/// Return the variable and where it was read, or `None`.
+fn defect_at(assigned: &InvertedSet<Pvar>, instr: &Instr) -> Option<(Pvar, Loc)> {
+    let _ = (assigned, instr);
+    todo!("exercise 2: the reporting rule")
+}
+
+// --- given: reporting -------------------------------------------------------
+
+fn report(proc: &Procdesc, pvar: Pvar, at: Loc, log: &mut IssueLog) {
+    log.report(Issue::new(
+        UninitializedRead::NAME,
+        UNINITIALIZED_READ,
+        proc.name(),
+        at,
+        format!("`{}` is read here before any path assigns it", pvar.name),
+        <UninitializedRead as Checker>::SOUNDNESS,
+    ));
+}
+
+/// Handy while writing `defect_at`: the variable a load reads directly, if it
+/// reads one at all. A load through a computed address reads no *variable*.
+#[allow(dead_code)]
+fn directly_loaded(instr: &Instr) -> Option<(Pvar, Loc)> {
+    match instr {
+        Instr::Load {
+            exp: Exp::Lvar(pvar),
+            loc,
+            ..
+        } => Some((*pvar, *loc)),
+        _ => None,
     }
 }

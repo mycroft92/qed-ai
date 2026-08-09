@@ -77,11 +77,13 @@
 //!
 //! </details>
 
-use qed_ir::Procdesc;
-use qed_report::{IssueLog, IssueType, Severity, Soundness};
+use qed_absint::combinators::{FiniteSet, Lifted};
+use qed_ir::{Loc, Procdesc, Pvar};
+use qed_report::{Issue, IssueLog, IssueType, Severity, Soundness};
 use qed_summaries::SummaryStore;
 
 use qed_checkers::Checker;
+use qed_checkers::liveness::live_in;
 
 /// Note `default_on: false`. An unused parameter is frequently deliberate —
 /// interface conformance, a callback signature, a virtual override — so this
@@ -106,8 +108,55 @@ impl Checker for UnusedParameter {
     const ISSUE_TYPES: &'static [IssueType] = &[UNUSED_PARAMETER];
 
     fn analyze(&self, proc: &Procdesc, _summaries: &SummaryStore, log: &mut IssueLog) {
-        // TODO — about fifteen lines, and no new domain.
-        let _ = (proc, log);
-        todo!("exercise 3")
+        // --- given: plumbing ------------------------------------------------
+        //
+        // `None` means liveness did not converge, and reporting on a
+        // non-fixpoint is never right.
+        let Some(live) = live_in(proc) else {
+            return;
+        };
+        // `live_in` is keyed by node and holds `LiveIn(n)`. Which node answers
+        // "was the caller's argument ever read?" is question 1.
+        let Some(Lifted::Value(at_entry)) = live.get(&proc.start()) else {
+            return; // the entry is unreachable, which is somebody else's bug
+        };
+
+        for (pvar, at) in unused_formals(proc, at_entry) {
+            report(proc, pvar, at, log);
+        }
     }
+}
+
+// ---------------------------------------------------------------- your turn
+
+/// TODO — the whole exercise.
+///
+/// Given the live set at the procedure's entry, which formals are unused?
+/// Return each with somewhere to point the finding.
+///
+/// Three questions to have answered before you write it:
+///   - which `PvarKind`s belong here?
+///   - what does membership in `at_entry` mean, and which way round is it?
+///   - what location does a *parameter* have? (`proc.attrs.loc` is the
+///     procedure's; there is nothing finer, and that is worth a comment.)
+fn unused_formals(proc: &Procdesc, at_entry: &FiniteSet<Pvar>) -> Vec<(Pvar, Loc)> {
+    let _ = (proc, at_entry);
+    todo!("exercise 3")
+}
+
+// --- given: reporting -------------------------------------------------------
+
+fn report(proc: &Procdesc, pvar: Pvar, at: Loc, log: &mut IssueLog) {
+    log.report(Issue::new(
+        UnusedParameter::NAME,
+        UNUSED_PARAMETER,
+        proc.name(),
+        at,
+        format!(
+            "the argument passed as `{}` is never read by `{}`",
+            pvar.name,
+            proc.name()
+        ),
+        <UnusedParameter as Checker>::SOUNDNESS,
+    ));
 }

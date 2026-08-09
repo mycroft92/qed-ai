@@ -166,7 +166,7 @@ impl<C: ProcCfg> TransferFunctions for MissingReturnTransfer<C> {
         let mut ret  = pre;
         match instr {
         Instr::Store {..} | Instr::Load {..} | Instr::Metadata {..}=> ret,
-        Instr::Prune{cond, ..} => BooleanOr(may_hold(cond)),
+        Instr::Prune{cond, ..} => BooleanOr(pre.0 && may_hold(cond)),
         Instr::Call{flags,..} => {if flags.no_return {BooleanOr(false)} else {ret}}
         }
 
