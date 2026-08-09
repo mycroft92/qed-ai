@@ -351,7 +351,10 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
         }
     };
 
-    let outcome = match open_cache(&options) {
+    // Scoped to this artifact. Two artifacts share one file but never each
+    // other's entries, which is what keeps them independent — and what will
+    // let them run concurrently.
+    let outcome = match open_cache(&options).map(|c| c.map(|c| c.for_artifact(&artifact.id))) {
         Err(code) => return code,
         // Incremental: analyze what changed and whatever its summaries reach.
         Ok(Some(cache)) if !options.rebuild => {

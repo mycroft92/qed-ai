@@ -34,8 +34,38 @@
 //! | Table | Key | Value |
 //! |---|---|---|
 //! | `meta` | setting name | value |
-//! | `hashes` | procname | `(semantic, full)` |
-//! | `summaries` | `checker\x01procname` | `(summary hash, JSON)` |
+//! | `hashes` | `artifact\x01procname` | `(semantic, full)` |
+//! | `summaries` | `artifact\x01checker\x01procname` | `(summary hash, JSON)` |
+//!
+//! # Why the artifact is in the key
+//!
+//! The same procedure analyzed under two artifacts is **two analyses**. That
+//! is the point of analyzing per artifact at all: a callee resolved in one may
+//! be genuinely unknown in another, so `validate`'s summary in `app` is not
+//! `validate`'s summary in `tool`, and using one for the other is wrong rather
+//! than merely imprecise.
+//!
+//! Scoping the keys buys three things at once:
+//!
+//! 1. **Correctness.** No artifact reads a summary computed under a different
+//!    link context.
+//! 2. **A cache that warms.** [`Cache::retain`] prunes deleted code by
+//!    comparing against the procedures the run analyzed. Unscoped, a second
+//!    artifact's run saw the first's procedures as deleted and evicted them —
+//!    so a multi-artifact build re-analyzed the same procedures forever.
+//! 3. **Independence.** Two artifacts touch disjoint key ranges, so they may
+//!    be analyzed concurrently. [`Cache::for_artifact`] is cheap and the
+//!    database handle is shared; `redb` allows concurrent reads and serializes
+//!    writes.
+//!
+//! # What a summary may contain
+//!
+//! Whatever its checker needs. The only bound is
+//! `Serialize + DeserializeOwned` — nested structures, collections, enums,
+//! traces — and nothing here inspects the shape. The store keeps a hash beside
+//! the payload so "did this change?" is answerable without deserializing,
+//! which is the question the incremental scheduler asks once per procedure per
+//! round.
 //!
 //! The summary hash sits beside the payload so that "did this change?" is
 //! answerable without deserializing — which is what the incremental scheduler
@@ -53,9 +83,16 @@ use crate::hash::{ContentHash, Hashes};
 use crate::key::{CheckerId, ProcId, SummaryKey};
 use crate::store::{SummaryKind, SummaryStore};
 use redb::{Database, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition};
+use std::sync::Arc;
 use std::collections::HashSet;
 use std::path::Path;
 use tracing::{debug, info, warn};
+
+/// The artifact a cache is scoped to when nobody says otherwise — single-file
+/// mode, and any caller that has no artifacts to speak of. It matches
+/// `qed_report::DEFAULT_ARTIFACT` by intent, but this crate does not depend on
+/// that one: the constant is duplicated rather than the dependency added.
+pub const DEFAULT_ARTIFACT: &str = "default";
 
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 const HASHES: TableDefinition<&str, (u64, u64)> = TableDefinition::new("hashes");
@@ -114,7 +151,18 @@ impl std::fmt::Display for Discarded {
 
 /// A persistent summary cache.
 pub struct Cache {
-    db: Database,
+    /// Shared so a cache can be cheaply scoped per artifact and used from
+    /// several threads at once. `redb` serializes writes internally and allows
+    /// concurrent reads, which is what artifact-parallel analysis needs.
+    db: Arc<Database>,
+    /// Which artifact's entries this handle reads and writes.
+    ///
+    /// The same procedure analyzed under two artifacts is **two analyses**:
+    /// a callee resolved in one may be genuinely unknown in the other, so its
+    /// summary is not interchangeable. Scoping the keys is what keeps those
+    /// apart, and it is also what makes two artifacts safe to analyze
+    /// concurrently — neither can see, reuse, or evict the other's entries.
+    artifact: String,
     analyzer: String,
     project_root: String,
     /// Why the previous contents were purged, if they were.
@@ -169,7 +217,8 @@ impl Cache {
             .map_err(|e| CacheError::Transaction(e.to_string()))?;
 
         let mut cache = Cache {
-            db,
+            db: Arc::new(db),
+            artifact: DEFAULT_ARTIFACT.to_string(),
             analyzer,
             project_root,
             discarded: None,
@@ -186,7 +235,7 @@ impl Cache {
         } else {
             info!(
                 path = %path.display(),
-                entries = cache.len(),
+                entries = cache.total_len(),
                 "summary cache opened"
             );
         }
@@ -290,13 +339,64 @@ impl Cache {
             .map_err(|e| CacheError::Transaction(e.to_string()))
     }
 
+    // -- artifact scoping ----------------------------------------------------
+
+    /// A handle onto the same file, scoped to one artifact.
+    ///
+    /// Cheap — the database handle is shared — so the driver takes one per
+    /// artifact and hands it to the scheduler. Two scopes may be used from two
+    /// threads at once: `redb` allows concurrent reads and serializes writes,
+    /// and the keys cannot collide because the artifact is part of every one.
+    ///
+    /// This is what makes artifacts *mutually non-invalidating*. Before it, a
+    /// second artifact's run evicted the first's procedures — they were absent
+    /// from its module set, which `retain` reads as "deleted" — so a
+    /// multi-artifact build could never warm its cache, and worse, reused a
+    /// summary computed under a different link context.
+    pub fn for_artifact(&self, artifact: impl Into<String>) -> Cache {
+        Cache {
+            db: Arc::clone(&self.db),
+            artifact: artifact.into(),
+            analyzer: self.analyzer.clone(),
+            project_root: self.project_root.clone(),
+            discarded: self.discarded.clone(),
+        }
+    }
+
+    /// Which artifact this handle is scoped to.
+    pub fn artifact(&self) -> &str {
+        &self.artifact
+    }
+
+    /// `artifact\x01procname`.
+    ///
+    /// A separator that cannot occur in an artifact id or a mangled procedure
+    /// name, so the halves are unambiguous — and the key still reads plainly
+    /// in a database dump, which is the first thing anyone wants when a cache
+    /// misbehaves after being copied between machines.
+    fn hash_key(&self, proc: &ProcId) -> String {
+        format!("{}\u{1}{}", self.artifact, proc.as_str())
+    }
+
+    /// `artifact\x01checker\x01procname`.
+    fn summary_key(&self, key: &SummaryKey) -> String {
+        format!("{}\u{1}{}", self.artifact, key.encode())
+    }
+
+    /// The `procname` half of a hash key, if it belongs to this artifact.
+    fn scoped_proc(&self, key: &str) -> Option<ProcId> {
+        key.strip_prefix(&self.artifact)
+            .and_then(|rest| rest.strip_prefix('\u{1}'))
+            .map(ProcId::from_encoded)
+    }
+
     // -- hashes --------------------------------------------------------------
 
     /// The hashes recorded for `proc`, or `None` if it is unknown.
     pub fn hashes_of(&self, proc: &ProcId) -> Option<Hashes> {
         let read = self.db.begin_read().ok()?;
         let table = read.open_table(HASHES).ok()?;
-        let entry = table.get(proc.as_str()).ok()??;
+        let entry = table.get(self.hash_key(proc).as_str()).ok()??;
         let (semantic, full) = entry.value();
         Some(Hashes { semantic, full })
     }
@@ -324,7 +424,7 @@ impl Cache {
                 .open_table(HASHES)
                 .map_err(|e| CacheError::Transaction(e.to_string()))?;
             table
-                .insert(proc.as_str(), (hashes.semantic, hashes.full))
+                .insert(self.hash_key(proc).as_str(), (hashes.semantic, hashes.full))
                 .map_err(|e| CacheError::Transaction(e.to_string()))?;
         }
         write
@@ -349,7 +449,7 @@ impl Cache {
         proc: &ProcId,
         summary: &K::Summary,
     ) -> Result<bool, CacheError> {
-        let key = SummaryKey::new(proc.clone(), CheckerId(K::NAME)).encode();
+        let key = self.summary_key(&SummaryKey::new(proc.clone(), CheckerId(K::NAME)));
         let encoded = serde_json::to_string(summary)?;
         let hash = crate::hash::hash_bytes(encoded.as_bytes());
         let changed = self.summary_hash(&key) != Some(hash);
@@ -386,7 +486,7 @@ impl Cache {
     /// then recomputes it, which is exactly the right recovery, and the one
     /// that matters most for a file that has been copied from another machine.
     pub fn load<K: SummaryKind>(&self, proc: &ProcId) -> Option<K::Summary> {
-        let key = SummaryKey::new(proc.clone(), CheckerId(K::NAME)).encode();
+        let key = self.summary_key(&SummaryKey::new(proc.clone(), CheckerId(K::NAME)));
         let read = self.db.begin_read().ok()?;
         let table = read.open_table(SUMMARIES).ok()?;
         let entry = table.get(key.as_str()).ok()??;
@@ -443,7 +543,11 @@ impl Cache {
         if procs.is_empty() {
             return Ok(());
         }
-        let doomed: HashSet<&str> = procs.iter().map(ProcId::as_str).collect();
+        // Scoped: evicting `validate` from artifact `app` must leave artifact
+        // `tool`'s `validate` alone. They are different analyses of the same
+        // source, and one going stale says nothing about the other.
+        let doomed: HashSet<String> = procs.iter().map(|proc| self.hash_key(proc)).collect();
+        let prefix = format!("{}\u{1}", self.artifact);
 
         let write = self
             .db
@@ -454,23 +558,27 @@ impl Cache {
                 .open_table(HASHES)
                 .map_err(|e| CacheError::Transaction(e.to_string()))?;
             for proc in procs {
-                let _ = hashes.remove(proc.as_str());
+                let _ = hashes.remove(self.hash_key(proc).as_str());
             }
 
             let mut summaries = write
                 .open_table(SUMMARIES)
                 .map_err(|e| CacheError::Transaction(e.to_string()))?;
-            // Keys are `checker\x01procname`, so every checker's entry for
-            // each procedure has to go. There are few checkers; scanning the
-            // suffix is cheaper than maintaining a second index.
+            // Keys are `artifact\x01checker\x01procname`, so every checker's
+            // entry for each procedure has to go — but only within this
+            // artifact. There are few checkers; scanning is cheaper than a
+            // second index.
             let keys: Vec<String> = summaries
                 .iter()
                 .map_err(|e| CacheError::Transaction(e.to_string()))?
                 .filter_map(|entry| entry.ok())
                 .map(|(key, _)| key.value().to_string())
                 .filter(|key| {
-                    key.split_once('\u{1}')
-                        .is_some_and(|(_, proc)| doomed.contains(proc))
+                    key.strip_prefix(&prefix)
+                        .and_then(|rest| rest.split_once('\u{1}'))
+                        .is_some_and(|(_, proc)| {
+                            doomed.contains(&format!("{}\u{1}{proc}", self.artifact))
+                        })
                 })
                 .collect();
             for key in keys {
@@ -515,12 +623,34 @@ impl Cache {
             return Vec::new();
         };
         iter.filter_map(|entry| entry.ok())
-            .map(|(key, _)| ProcId::from_encoded(key.value()))
+            .filter_map(|(key, _)| self.scoped_proc(key.value()))
             .collect()
     }
 
-    /// How many summaries are stored.
+    /// How many summaries are stored **for this artifact**.
+    ///
+    /// Scoped because `is_empty` is what `--require-warm` consults: a cache
+    /// holding another artifact's work is cold for this one, and answering
+    /// otherwise would let a PR job silently do a full analysis — the thing
+    /// that flag exists to prevent.
     pub fn len(&self) -> usize {
+        let Ok(read) = self.db.begin_read() else {
+            return 0;
+        };
+        let Ok(table) = read.open_table(SUMMARIES) else {
+            return 0;
+        };
+        let Ok(iter) = table.iter() else {
+            return 0;
+        };
+        let prefix = format!("{}\u{1}", self.artifact);
+        iter.filter_map(|entry| entry.ok())
+            .filter(|(key, _)| key.value().starts_with(&prefix))
+            .count()
+    }
+
+    /// How many summaries the file holds across every artifact.
+    pub fn total_len(&self) -> usize {
         let Ok(read) = self.db.begin_read() else {
             return 0;
         };
@@ -776,5 +906,188 @@ mod tests {
         let live: HashSet<ProcId> = [odd.clone()].into_iter().collect();
         assert_eq!(cache.retain(&live).unwrap(), 0);
         assert!(cache.load::<NullChecker>(&odd).is_some());
+    }
+
+    // -- artifact scoping ----------------------------------------------------
+
+    /// A summary rich enough to be worth checking the format can carry it:
+    /// nested structs, a collection, an enum, an optional. `Summary` is only
+    /// bounded by `Serialize + DeserializeOwned`, so a checker may put
+    /// whatever it needs here — the store never inspects it.
+    #[derive(PartialEq, Eq, Debug, Serialize, Deserialize)]
+    enum Escape {
+        No,
+        ThroughParameter(usize),
+        ThroughGlobal { name: String },
+    }
+
+    #[derive(PartialEq, Eq, Debug, Serialize, Deserialize)]
+    struct RichSummary {
+        returns_null: Option<bool>,
+        escapes: Vec<Escape>,
+        preconditions: std::collections::BTreeMap<String, i64>,
+        trace: Vec<(String, u32, u32)>,
+    }
+
+    struct RichChecker;
+    impl SummaryKind for RichChecker {
+        const NAME: &'static str = "rich";
+        type Summary = RichSummary;
+    }
+
+    fn rich() -> RichSummary {
+        RichSummary {
+            returns_null: Some(true),
+            escapes: vec![
+                Escape::No,
+                Escape::ThroughParameter(2),
+                Escape::ThroughGlobal { name: "g_state".into() },
+            ],
+            preconditions: [("n".to_string(), -1i64), ("size".to_string(), 4096)]
+                .into_iter()
+                .collect(),
+            trace: vec![("parse.c".into(), 42, 7), ("check.c".into(), 9, 1)],
+        }
+    }
+
+    #[test]
+    fn a_summary_may_be_as_rich_as_its_checker_needs() {
+        // The bound is `Serialize + DeserializeOwned` and the payload is
+        // stored as JSON, so nesting, collections, enums and options all
+        // survive. Nothing in the store inspects a summary's shape.
+        let scratch = Scratch::new("rich");
+        let cache = scratch.open("build-1");
+        cache.store::<RichChecker>(&proc("f"), &rich()).unwrap();
+        assert_eq!(cache.load::<RichChecker>(&proc("f")), Some(rich()));
+    }
+
+    #[test]
+    fn artifacts_do_not_share_summaries() {
+        // The same procedure analyzed under two artifacts is two analyses: a
+        // callee resolved in one may be unknown in the other, so the summaries
+        // are not interchangeable. Reusing one for the other was a real bug.
+        let scratch = Scratch::new("scope");
+        let cache = scratch.open("build-1");
+        let app = cache.for_artifact("app");
+        let tool = cache.for_artifact("tool");
+
+        app.store::<NullChecker>(&proc("validate"), &Nullability { returns_null: true })
+            .unwrap();
+
+        assert_eq!(
+            app.load::<NullChecker>(&proc("validate")),
+            Some(Nullability { returns_null: true })
+        );
+        assert_eq!(
+            tool.load::<NullChecker>(&proc("validate")),
+            None,
+            "one artifact must not read another's summary"
+        );
+    }
+
+    #[test]
+    fn artifacts_do_not_share_hashes() {
+        let scratch = Scratch::new("scope-hashes");
+        let cache = scratch.open("build-1");
+        let app = cache.for_artifact("app");
+        let tool = cache.for_artifact("tool");
+
+        app.record_hashes(&proc("validate"), hashes(1, 2)).unwrap();
+        assert!(app.is_current(&proc("validate"), hashes(1, 2)));
+        assert!(
+            !tool.is_current(&proc("validate"), hashes(1, 2)),
+            "an artifact that never analyzed a procedure must see it as new"
+        );
+    }
+
+    #[test]
+    fn one_artifact_does_not_evict_another() {
+        // This was the bug that stopped a multi-artifact build ever warming:
+        // `retain` saw the other artifact's procedures as deleted, because
+        // they were absent from the module set it was given.
+        let scratch = Scratch::new("evict");
+        let cache = scratch.open("build-1");
+        let app = cache.for_artifact("app");
+        let tool = cache.for_artifact("tool");
+
+        for (scope, name) in [(&app, "main"), (&tool, "tool_entry")] {
+            scope.record_hashes(&proc(name), hashes(1, 1)).unwrap();
+            scope
+                .store::<NullChecker>(&proc(name), &Nullability { returns_null: false })
+                .unwrap();
+        }
+        // Both also analyzed the shared library procedure.
+        for scope in [&app, &tool] {
+            scope.record_hashes(&proc("validate"), hashes(2, 2)).unwrap();
+        }
+
+        // `tool` prunes to exactly what it analyzed. `app`'s entries are not
+        // its business.
+        let live: HashSet<ProcId> = [proc("tool_entry"), proc("validate")].into_iter().collect();
+        tool.retain(&live).unwrap();
+
+        assert!(
+            app.hashes_of(&proc("main")).is_some(),
+            "`tool` evicted `app`'s procedure"
+        );
+        assert_eq!(
+            app.load::<NullChecker>(&proc("main")),
+            Some(Nullability { returns_null: false })
+        );
+    }
+
+    #[test]
+    fn retain_prunes_within_the_artifact() {
+        // Scoping must not cost the thing `retain` is for: deleted code still
+        // has to leave the cache.
+        let scratch = Scratch::new("retain-scoped");
+        let cache = scratch.open("build-1");
+        let app = cache.for_artifact("app");
+
+        app.record_hashes(&proc("gone"), hashes(1, 1)).unwrap();
+        app.record_hashes(&proc("kept"), hashes(2, 2)).unwrap();
+
+        let live: HashSet<ProcId> = [proc("kept")].into_iter().collect();
+        assert_eq!(app.retain(&live).unwrap(), 1);
+        assert!(app.hashes_of(&proc("gone")).is_none());
+        assert!(app.hashes_of(&proc("kept")).is_some());
+    }
+
+    #[test]
+    fn artifacts_can_be_written_concurrently() {
+        // Artifacts are independent, so the driver should eventually analyze
+        // them in parallel. The store has to survive that: `redb` serializes
+        // writes and allows concurrent reads, and the keys cannot collide
+        // because the artifact is part of every one.
+        let scratch = Scratch::new("parallel");
+        let cache = scratch.open("build-1");
+
+        let names: Vec<String> = (0..8).map(|i| format!("artifact{i}")).collect();
+        std::thread::scope(|scope| {
+            for name in &names {
+                let handle = cache.for_artifact(name.clone());
+                scope.spawn(move || {
+                    for p in 0..8 {
+                        let id = proc(&format!("proc{p}"));
+                        handle.record_hashes(&id, hashes(p as u64, p as u64)).unwrap();
+                        handle
+                            .store::<NullChecker>(&id, &Nullability { returns_null: p % 2 == 0 })
+                            .unwrap();
+                    }
+                });
+            }
+        });
+
+        for name in &names {
+            let handle = cache.for_artifact(name.clone());
+            assert_eq!(handle.len(), 8, "{name} lost entries to a concurrent writer");
+            for p in 0..8 {
+                assert_eq!(
+                    handle.load::<NullChecker>(&proc(&format!("proc{p}"))),
+                    Some(Nullability { returns_null: p % 2 == 0 })
+                );
+            }
+        }
+        assert_eq!(cache.total_len(), 64);
     }
 }

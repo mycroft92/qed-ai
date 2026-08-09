@@ -34,7 +34,7 @@ pub mod hash;
 pub mod key;
 pub mod store;
 
-pub use cache::{Cache, CacheError, Discarded, Meta};
+pub use cache::{Cache, CacheError, DEFAULT_ARTIFACT, Discarded, Meta};
 pub use hash::{ContentHash, Hashes, content_hash, hash_bytes, hashes, semantic_hash};
 pub use key::{CheckerId, ProcId, SummaryKey};
 pub use store::{SummaryKind, SummaryStore};

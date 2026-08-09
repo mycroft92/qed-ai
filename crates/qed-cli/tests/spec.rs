@@ -320,3 +320,54 @@ fn every_run_says_what_it_did() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_multi_artifact_build_warms_its_cache() {
+    // Two artifacts sharing a library procedure. Before the cache learned
+    // about artifacts, each run evicted the other's procedures and the pair
+    // never reached full reuse — and worse, one artifact reused a summary
+    // computed under the other's link context. See
+    // crates/qed-summaries/bug_summaries/002.
+    if common::unavailable() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("qed-spec-warm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let spec = write_project(&dir);
+    let spec_arg = spec.display().to_string();
+    let cache = dir.join("qed.cache").display().to_string();
+
+    assert!(
+        Command::new(qed())
+            .args(["build", "--spec", &spec_arg])
+            .output()
+            .expect("qed build")
+            .status
+            .success()
+    );
+
+    let args = ["analyze", "--spec", &spec_arg, "--cache", &cache];
+    let (first, _) = run(&args);
+    assert!(first.contains("reused 0 from cache"), "cold run:\n{first}");
+
+    // Nothing changed, so the second run should analyze nothing at all — in
+    // *both* artifacts.
+    let (second, _) = run(&args);
+    let analyzed_none = second.matches("analyzed 0 procedure(s)").count();
+    assert_eq!(
+        analyzed_none, 2,
+        "both artifacts should be fully warm on the second run:\n{second}"
+    );
+
+    // And it must stay warm: the failure mode was a stable oscillation, not a
+    // one-off.
+    let (third, _) = run(&args);
+    assert_eq!(
+        third.matches("analyzed 0 procedure(s)").count(),
+        2,
+        "the cache should stay warm:\n{third}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
