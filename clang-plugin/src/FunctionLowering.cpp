@@ -109,10 +109,13 @@ void FunctionLowering::stmt(const Stmt *S) {
   case Stmt::BreakStmtClass:
     if (Loops.empty())
       return fail("`break` outside a loop");
+    // Every scope between here and the loop closes on the way out.
+    unwindScopesTo(Loops.back().ScopeDepth, S->getBeginLoc());
     return terminate("jmp #" + Loops.back().BreakLabel);
   case Stmt::ContinueStmtClass:
     if (Loops.empty() || Loops.back().ContinueLabel.empty())
       return fail("`continue` outside a loop");
+    unwindScopesTo(Loops.back().ScopeDepth, S->getBeginLoc());
     return terminate("jmp #" + Loops.back().ContinueLabel);
   default:
     break;
@@ -124,16 +127,57 @@ void FunctionLowering::stmt(const Stmt *S) {
   fail(std::string("unsupported statement: ") + S->getStmtClassName());
 }
 
+void FunctionLowering::openScope() { Scopes.emplace_back(); }
+
+void FunctionLowering::emitScopeExit(size_t Index, SourceLocation SLoc) {
+  const std::vector<std::string> &Vars = Scopes[Index];
+  if (Vars.empty())
+    return;
+
+  // Declaration order, so a reader of the IR sees them listed the way the
+  // source declared them. Destruction order is the reverse, but `exit_scope`
+  // is a set of lifetimes ending together, not a sequence of destructor calls
+  // — those become ordinary `call` instructions when object lifetime lands.
+  std::string Text = "exit_scope ";
+  for (size_t At = 0; At < Vars.size(); ++At) {
+    if (At)
+      Text += ", ";
+    Text += "&" + Vars[At];
+  }
+  emit(Text + locOf(SLoc));
+}
+
+void FunctionLowering::closeScope(SourceLocation SLoc) {
+  // A terminated node is unreachable code; appending to it would produce
+  // instructions after a `ret`, which the validator rejects.
+  if (!terminated())
+    emitScopeExit(Scopes.size() - 1, SLoc);
+  Scopes.pop_back();
+}
+
+void FunctionLowering::unwindScopesTo(size_t Depth, SourceLocation SLoc) {
+  if (terminated())
+    return;
+  for (size_t At = Scopes.size(); At > Depth; --At)
+    emitScopeExit(At - 1, SLoc);
+}
+
 void FunctionLowering::compoundStmt(const CompoundStmt *S) {
+  openScope();
   for (const Stmt *Child : S->body()) {
     if (failed())
-      return;
+      break;
     // Code after a `return`, `break`, or `goto` is unreachable — unless it
     // carries a label, which starts a fresh node something can jump to.
     if (terminated() && !isa<LabelStmt>(Child))
-      return;
+      break;
     stmt(Child);
   }
+  if (failed()) {
+    Scopes.pop_back();
+    return;
+  }
+  closeScope(S->getEndLoc());
 }
 
 void FunctionLowering::declStmt(const DeclStmt *S) {
@@ -154,6 +198,11 @@ void FunctionLowering::declStmt(const DeclStmt *S) {
     std::string Name = varName(VD);
     Locals.emplace_back(Name, Ty);
     emit("var_begin &" + Name + " : " + Ty + locOf(VD->getLocation()));
+    // A declaration outside any block — the condition variable of an `if`,
+    // say — has no scope to attach to. Those are refused elsewhere, but not
+    // crashing here is cheaper than relying on that.
+    if (!Scopes.empty())
+      Scopes.back().push_back(Name);
 
     if (const Expr *Init = VD->getInit()) {
       std::string Value = valueFor(Init, VD->getType());
@@ -244,7 +293,7 @@ void FunctionLowering::whileStmt(const WhileStmt *S) {
   // `break` targets the node *after* the exit prune. Jumping straight to the
   // prune node would assert the loop condition failed, which a `break` does
   // not establish.
-  Loops.push_back({AfterLabel, HeadLabel});
+  Loops.push_back({AfterLabel, HeadLabel, Scopes.size()});
   stmt(S->getBody());
   Loops.pop_back();
   terminate("jmp #" + HeadLabel);
@@ -265,7 +314,7 @@ void FunctionLowering::doStmt(const DoStmt *S) {
   terminate("jmp #" + BodyLabel);
 
   Cur = BodyIdx;
-  Loops.push_back({AfterLabel, CondLabel});
+  Loops.push_back({AfterLabel, CondLabel, Scopes.size()});
   stmt(S->getBody());
   Loops.pop_back();
   terminate("jmp #" + CondLabel);
@@ -299,10 +348,16 @@ void FunctionLowering::forStmt(const ForStmt *S) {
   if (S->getConditionVariable())
     return fail("`for` with a condition variable");
 
+  // `for (int i = ...)` declares `i` in a scope of the loop's own, not the
+  // enclosing block's. Both the normal exit and every `break` land in the
+  // after-node, so closing it there covers all paths out.
+  openScope();
   if (S->getInit())
     stmt(S->getInit());
-  if (failed())
+  if (failed()) {
+    Scopes.pop_back();
     return;
+  }
 
   std::string HeadLabel = freshLabel("for_head");
   unsigned HeadIdx = newNode(HeadLabel, "join");
@@ -334,7 +389,7 @@ void FunctionLowering::forStmt(const ForStmt *S) {
   Cur = BodyIdx;
   if (S->getCond())
     emit("prune [for] " + Cond + Loc);
-  Loops.push_back({AfterLabel, StepLabel});
+  Loops.push_back({AfterLabel, StepLabel, Scopes.size()});
   stmt(S->getBody());
   Loops.pop_back();
   terminate("jmp #" + StepLabel);
@@ -352,6 +407,7 @@ void FunctionLowering::forStmt(const ForStmt *S) {
   }
 
   Cur = newNode(AfterLabel, "join");
+  closeScope(S->getEndLoc());
 }
 
 std::string FunctionLowering::labelNode(const LabelDecl *LD) {
@@ -475,7 +531,7 @@ void FunctionLowering::switchStmt(const SwitchStmt *S) {
     // `break` leaves the switch, but `continue` still belongs to the enclosing
     // loop, if there is one.
     std::string Continue = Loops.empty() ? std::string() : Loops.back().ContinueLabel;
-    Loops.push_back({ExitLabel, Continue});
+    Loops.push_back({ExitLabel, Continue, Scopes.size()});
     for (const Stmt *Child : Sections[I].Stmts) {
       if (failed() || terminated())
         break;
@@ -494,11 +550,16 @@ void FunctionLowering::switchStmt(const SwitchStmt *S) {
 
 void FunctionLowering::returnStmt(const ReturnStmt *S) {
   if (const Expr *Value = S->getRetValue()) {
+    // The return value is computed *before* any scope closes: it may read a
+    // variable that is about to die, and `return x;` must not lower to a read
+    // of `x` after `x` has left scope.
     std::string Text = rvalue(Value);
     if (failed())
       return;
+    unwindScopesTo(0, S->getBeginLoc());
     terminate("ret " + Text);
   } else {
+    unwindScopesTo(0, S->getBeginLoc());
     terminate("ret");
   }
 }
@@ -1257,6 +1318,7 @@ std::string FunctionLowering::lowerWithCaptures(
   VarNames.clear();
   NameUses.clear();
   Loops.clear();
+  Scopes.clear();
   LabelNodes.clear();
   Captures = Bindings;
   Captured = CaptureDecls;

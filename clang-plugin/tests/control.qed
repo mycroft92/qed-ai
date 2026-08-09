@@ -51,6 +51,7 @@ define classify(&a : i32, &b : i32) : i32 !1:5 {
 
   #sw_exit_5 [join]:
     %n2 = load &r : i32 !14:10
+    exit_scope &r !14:3
     ret %n2
 }
 
@@ -162,6 +163,7 @@ define with_goto(&n : i32) : i32 !26:5 {
 
   #if_join_2 [join]:
     %n3 = load &i : i32 !31:10
+    exit_scope &i !31:3
     ret %n3
 }
 
@@ -222,7 +224,9 @@ define skip_evens(&n : i32) : i32 !34:5 {
     jmp #for_head_0
 
   #for_after_4 [join]:
+    exit_scope &i !40:3
     %n7 = load &total : i32 !41:10
+    exit_scope &total !41:3
     ret %n7
 }
 
@@ -260,5 +264,6 @@ define forever(&n : i32) : i32 !44:5 {
 
   #for_after_4 [join]:
     %n3 = load &i : i32 !50:10
+    exit_scope &i !50:3
     ret %n3
 }

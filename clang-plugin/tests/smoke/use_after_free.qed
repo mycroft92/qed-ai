@@ -18,6 +18,7 @@ define intra_read_after_free() : i32 !15:5 {
     call free((*void) %n2 : *void) : void !18:3
     %n3 = load &p : *i32 !19:11
     %n4 = load %n3 : i32 !19:10
+    exit_scope &p !19:3
     ret %n4
 }
 
@@ -41,6 +42,7 @@ define inter_read_after_free() : i32 !26:5 {
     call release(%n2 : *i32) : void !29:3
     %n3 = load &p : *i32 !30:11
     %n4 = load %n3 : i32 !30:10
+    exit_scope &p !30:3
     ret %n4
 }
 
@@ -55,6 +57,7 @@ define intra_write_after_free() : i32 !35:5 {
     call free((*void) %n1 : *void) : void !37:3
     %n2 = load &p : *i32 !38:4
     store %n2 <- 2 : i32 !38:3
+    exit_scope &p !39:3
     ret 0
 }
 
@@ -76,6 +79,7 @@ define inter_write_after_free() : i32 !47:5 {
     call free((*void) %n1 : *void) : void !49:3
     %n2 = load &p : *i32 !50:24
     %n3 = call store_through(%n2 : *i32) : i32 !50:10
+    exit_scope &p !50:3
     ret %n3
 }
 
@@ -90,6 +94,7 @@ define intra_double_free() : i32 !55:5 {
     call free((*void) %n1 : *void) : void !57:3
     %n2 = load &p : *i32 !58:8
     call free((*void) %n2 : *void) : void !58:3
+    exit_scope &p !59:3
     ret 0
 }
 
@@ -104,6 +109,7 @@ define inter_double_free() : i32 !62:5 {
     call release(%n1 : *i32) : void !64:3
     %n2 = load &p : *i32 !65:11
     call release(%n2 : *i32) : void !65:3
+    exit_scope &p !66:3
     ret 0
 }
 
@@ -130,6 +136,7 @@ define intra_conditional_free(&flag : i32) : i32 !71:5 {
   #if_join_2 [join]:
     %n3 = load &p : *i32 !74:11
     %n4 = load %n3 : i32 !74:10
+    exit_scope &p !74:3
     ret %n4
 }
 
@@ -164,6 +171,7 @@ define inter_conditional_free(&flag : i32) : i32 !81:5 {
     call release_when(%n1 : *i32, %n2 : i32) : void !83:3
     %n3 = load &p : *i32 !84:11
     %n4 = load %n3 : i32 !84:10
+    exit_scope &p !84:3
     ret %n4
 }
 
@@ -182,6 +190,7 @@ define intra_free_through_alias() : i32 !89:5 {
     call free((*void) %n2 : *void) : void !92:3
     %n3 = load &p : *i32 !93:11
     %n4 = load %n3 : i32 !93:10
+    exit_scope &p, &q !93:3
     ret %n4
 }
 
@@ -202,6 +211,7 @@ define safe_intra_use_before_free() : i32 !98:5 {
     %n4 = load &p : *i32 !102:8
     call free((*void) %n4 : *void) : void !102:3
     %n5 = load &value : i32 !103:10
+    exit_scope &p, &value !103:3
     ret %n5
 }
 
@@ -229,5 +239,6 @@ define safe_inter_use_before_free() : i32 !110:5 {
     %n4 = load &p : *i32 !114:8
     call free((*void) %n4 : *void) : void !114:3
     %n5 = load &value : i32 !115:10
+    exit_scope &p, &value !115:3
     ret %n5
 }

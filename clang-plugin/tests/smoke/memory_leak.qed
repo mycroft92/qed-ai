@@ -14,6 +14,7 @@ define intra_leak_always() : i32 !17:5 {
     store &p <- (*i32) %n0 : *i32 !18:12
     %n1 = load &p : *i32 !19:4
     store %n1 <- 1 : i32 !19:3
+    exit_scope &p !20:3
     ret 0
 }
 
@@ -32,6 +33,7 @@ define inter_leak_always() : i32 !27:5 {
     store &p <- %n0 : *i32 !28:12
     %n1 = load &p : *i32 !29:4
     store %n1 <- 1 : i32 !29:3
+    exit_scope &p !30:3
     ret 0
 }
 
@@ -47,6 +49,7 @@ define intra_leak_on_error(&flag : i32) : i32 !35:5 {
 
   #if_then_0 [prune]:
     prune [if] %n1 !37:7
+    exit_scope &p !37:15
     ret -1
 
   #if_else_1 [prune]:
@@ -56,6 +59,7 @@ define intra_leak_on_error(&flag : i32) : i32 !35:5 {
   #if_join_2 [join]:
     %n2 = load &p : *i32 !38:8
     call free((*void) %n2 : *void) : void !38:3
+    exit_scope &p !39:3
     ret 0
 }
 
@@ -71,6 +75,7 @@ define inter_leak_on_error(&flag : i32) : i32 !42:5 {
 
   #if_then_0 [prune]:
     prune [if] %n1 !44:7
+    exit_scope &p !44:15
     ret -1
 
   #if_else_1 [prune]:
@@ -80,6 +85,7 @@ define inter_leak_on_error(&flag : i32) : i32 !42:5 {
   #if_join_2 [join]:
     %n2 = load &p : *i32 !45:8
     call free((*void) %n2 : *void) : void !45:3
+    exit_scope &p !46:3
     ret 0
 }
 
@@ -94,6 +100,7 @@ define intra_leak_by_overwrite() : i32 !51:5 {
     store &p <- (*i32) %n1 : *i32 !53:3
     %n2 = load &p : *i32 !54:8
     call free((*void) %n2 : *void) : void !54:3
+    exit_scope &p !55:3
     ret 0
 }
 
@@ -108,6 +115,7 @@ define inter_leak_by_overwrite() : i32 !58:5 {
     store &p <- %n1 : *i32 !60:3
     %n2 = load &p : *i32 !61:8
     call free((*void) %n2 : *void) : void !61:3
+    exit_scope &p !62:3
     ret 0
 }
 
@@ -125,6 +133,7 @@ define safe_intra_no_leak(&flag : i32) : i32 !67:5 {
     prune [if] %n1 !69:7
     %n2 = load &p : *i32 !70:10
     call free((*void) %n2 : *void) : void !70:5
+    exit_scope &p !71:5
     ret -1
 
   #if_else_1 [prune]:
@@ -134,6 +143,7 @@ define safe_intra_no_leak(&flag : i32) : i32 !67:5 {
   #if_join_2 [join]:
     %n3 = load &p : *i32 !73:8
     call free((*void) %n3 : *void) : void !73:3
+    exit_scope &p !74:3
     ret 0
 }
 
@@ -151,6 +161,7 @@ define safe_inter_no_leak(&flag : i32) : i32 !77:5 {
     prune [if] %n1 !79:7
     %n2 = load &p : *i32 !80:10
     call free((*void) %n2 : *void) : void !80:5
+    exit_scope &p !81:5
     ret -1
 
   #if_else_1 [prune]:
@@ -160,6 +171,7 @@ define safe_inter_no_leak(&flag : i32) : i32 !77:5 {
   #if_join_2 [join]:
     %n3 = load &p : *i32 !83:8
     call free((*void) %n3 : *void) : void !83:3
+    exit_scope &p !84:3
     ret 0
 }
 

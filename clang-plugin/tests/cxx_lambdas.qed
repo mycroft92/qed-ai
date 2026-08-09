@@ -15,6 +15,7 @@ define no_captures<_Z11no_capturesi>(&x : i32) : i32 !9:5 {
     %n0 = load &f : lambda_10_12 !11:11
     %n1 = load &x : i32 !11:12
     %n2 = call [indirect] %n0(%n1 : i32) : i32 !11:11
+    exit_scope &f !11:3
     ret %n2
 }
 
@@ -33,6 +34,7 @@ define capture_by_value<_Z16capture_by_valuei>(&seed : i32) : i32 !14:5 {
     store &f <- closure lambda_15_12::operator__<_ZZ16capture_by_valueiENK3$_0clEi>(&seed <- %n0 : i32) : lambda_15_12 !15:12
     %n1 = load &f : lambda_15_12 !16:11
     %n2 = call [indirect] %n1(1 : i32) : i32 !16:11
+    exit_scope &f !16:3
     ret %n2
 }
 
@@ -58,6 +60,7 @@ define capture_by_reference<_Z20capture_by_referencei>(&seed : i32) : i32 !21:5 
     %n1 = load &seed : i32 !24:5
     call [indirect] %n0(%n1 : i32) : i32 !24:4
     %n2 = load &total : i32 !25:10
+    exit_scope &total, &f !25:3
     ret %n2
 }
 
@@ -92,6 +95,7 @@ define mixed_captures<_Z14mixed_capturesii>(&a : i32, &b : i32) : i32 !28:5 {
     %n4 = load &b : i32 !32:5
     call [indirect] %n3(%n4 : i32) : i32 !32:4
     %n5 = load &sum : i32 !33:10
+    exit_scope &sum, &f !33:3
     ret %n5
 }
 
@@ -121,6 +125,7 @@ define Box::scaled<_ZN3Box6scaledEi>(&this : *Box, &k : i32) : i32 !40:7 {
     store &f <- closure lambda_41_14::operator__<_ZZN3Box6scaledEiENKUliE_clEi>(&this <- %n0 : *Box, &k <- %n1 : i32) : lambda_41_14 !41:14
     %n2 = load &f : lambda_41_14 !42:13
     %n3 = call [indirect] %n2(1 : i32) : i32 !42:13
+    exit_scope &f !42:5
     ret %n3
 }
 
@@ -145,6 +150,7 @@ define nested<_Z6nestedi>(&seed : i32) : i32 !47:5 {
     store &outer <- closure lambda_48_16::operator__<_ZZ6nestediENK3$_0clEi>(&seed <- %n0 : i32) : lambda_48_16 !48:16
     %n1 = load &outer : lambda_48_16 !52:15
     %n2 = call [indirect] %n1(2 : i32) : i32 !52:15
+    exit_scope &outer !52:3
     ret %n2
 }
 
@@ -159,6 +165,7 @@ define lambda_48_16::operator__<_ZZ6nestediENK3$_0clEi>(&a : i32) : i32 !48:16 {
     %n1 = load &inner : lambda_49_18 !50:17
     %n2 = load &seed : i32 !50:18
     %n3 = call [indirect] %n1(%n2 : i32) : i32 !50:17
+    exit_scope &inner !50:5
     ret %n3
 }
 
@@ -184,6 +191,7 @@ define discarded_result<_Z16discarded_resulti>(&n : i32) : i32 !56:5 {
     %n1 = load &n : i32 !59:8
     call [indirect] %n0(%n1 : i32) : i32 !59:7
     %n2 = load &total : i32 !60:10
+    exit_scope &total, &bump !60:3
     ret %n2
 }
 

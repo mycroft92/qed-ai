@@ -1,0 +1,173 @@
+.language = cpp
+.source = "cxx_scopes.cpp"
+
+type Counter {
+  count : i32;
+  spare : i32;
+  method Counter::bump<_ZN7Counter4bumpEi>;
+  method Counter::total<_ZNK7Counter5totalEv>;
+}
+
+declare sink<_Z4sinki>(&p0 : i32) : i32 !8:5
+
+declare use_ptr<_Z7use_ptrPi>(&p0 : *i32) : void !9:6
+
+define Counter::bump<_ZN7Counter4bumpEi>(&this : *Counter, &by : i32) : void !17:8 {
+  local &local : i32;
+
+  #entry [start]:
+    var_begin &local : i32 !18:9
+    %n0 = load &by : i32 !18:17
+    store &local <- %n0 : i32 !18:17
+    %n1 = load &this : *Counter !19:5
+    %n2 = load &this : *Counter !19:13
+    %n3 = load %n2.Counter.count : i32 !19:13
+    %n4 = load &local : i32 !19:21
+    store %n1.Counter.count <- %n3 + %n4 : i32 !19:5
+    store &local <- 0 : i32 !20:5
+    exit_scope &local !21:3
+    ret
+}
+
+define Counter::total<_ZNK7Counter5totalEv>(&this : *Counter) : i32 !23:7 {
+  #entry [start]:
+    %n0 = load &this : *Counter !23:30
+    %n1 = load %n0.Counter.count : i32 !23:30
+    %n2 = load &this : *Counter !23:38
+    %n3 = load %n2.Counter.spare : i32 !23:38
+    ret %n1 + %n3
+}
+
+define through_reference<_Z17through_referencei>(&n : i32) : i32 !28:5 {
+  local &x : i32;
+  local &alias : *i32;
+
+  #entry [start]:
+    var_begin &x : i32 !29:7
+    %n0 = load &n : i32 !29:11
+    store &x <- %n0 : i32 !29:11
+    var_begin &alias : *i32 !30:8
+    store &alias <- &x : *i32 !30:16
+    %n1 = load &alias : *i32 !31:3
+    %n2 = load &n : i32 !31:11
+    store %n1 <- %n2 + 1 : i32 !31:3
+    %n3 = load &x : i32 !32:10
+    exit_scope &x, &alias !32:3
+    ret %n3
+}
+
+define writes_through_ref<_Z18writes_through_refRi>(&out : *i32) : void !37:6 {
+  #entry [start]:
+    %n0 = load &out : *i32 !38:3
+    store %n0 <- 7 : i32 !38:3
+    ret
+}
+
+define passes_by_reference<_Z19passes_by_referencei>(&n : i32) : i32 !41:5 {
+  local &x : i32;
+
+  #entry [start]:
+    var_begin &x : i32 !42:7
+    %n0 = load &n : i32 !42:11
+    store &x <- %n0 : i32 !42:11
+    call writes_through_ref<_Z18writes_through_refRi>(&x : *i32) : void !43:3
+    %n1 = load &x : i32 !44:10
+    exit_scope &x !44:3
+    ret %n1
+}
+
+define inner_block<_Z11inner_blocki>(&n : i32) : i32 !49:5 {
+  local &total : i32;
+  local &scratch : i32;
+
+  #entry [start]:
+    var_begin &total : i32 !50:7
+    %n0 = load &n : i32 !50:15
+    store &total <- %n0 : i32 !50:15
+    var_begin &scratch : i32 !52:9
+    %n1 = load &n : i32 !52:19
+    store &scratch <- %n1 * 2 : i32 !52:19
+    %n2 = load &n : i32 !53:15
+    store &scratch <- %n2 * 3 : i32 !53:5
+    exit_scope &scratch !54:3
+    %n3 = load &total : i32 !55:10
+    exit_scope &total !55:3
+    ret %n3
+}
+
+define captured_by_value<_Z17captured_by_valuei>(&n : i32) : i32 !60:5 {
+  local &seed : i32;
+  local &f : lambda_62_12;
+
+  #entry [start]:
+    var_begin &seed : i32 !61:7
+    %n0 = load &n : i32 !61:14
+    store &seed <- %n0 : i32 !61:14
+    var_begin &f : lambda_62_12 !62:8
+    %n1 = load &seed : i32 !62:13
+    store &f <- closure lambda_62_12::operator__<_ZZ17captured_by_valueiENK3$_0clEi>(&seed <- %n1 : i32) : lambda_62_12 !62:12
+    %n2 = load &f : lambda_62_12 !63:11
+    %n3 = call [indirect] %n2(1 : i32) : i32 !63:11
+    exit_scope &seed, &f !63:3
+    ret %n3
+}
+
+define lambda_62_12::operator__<_ZZ17captured_by_valueiENK3$_0clEi>(&k : i32) : i32 !62:12 {
+  capture &seed : i32;
+
+  #entry [start]:
+    %n0 = load &seed : i32 !62:35
+    %n1 = load &k : i32 !62:42
+    ret %n0 + %n1
+}
+
+define captured_by_reference<_Z21captured_by_referencei>(&n : i32) : i32 !68:5 {
+  local &acc : i32;
+  local &add : lambda_70_14;
+
+  #entry [start]:
+    var_begin &acc : i32 !69:7
+    store &acc <- 0 : i32 !69:13
+    var_begin &add : lambda_70_14 !70:8
+    store &add <- closure lambda_70_14::operator__<_ZZ21captured_by_referenceiENK3$_0clEi>(ref &acc <- &acc : *i32) : lambda_70_14 !70:14
+    %n0 = load &add : lambda_70_14 !71:6
+    %n1 = load &n : i32 !71:7
+    call [indirect] %n0(%n1 : i32) : void !71:6
+    %n2 = load &acc : i32 !72:10
+    exit_scope &acc, &add !72:3
+    ret %n2
+}
+
+define lambda_70_14::operator__<_ZZ21captured_by_referenceiENK3$_0clEi>(&k : i32) : void !70:14 {
+  capture &acc : *i32;
+
+  #entry [start]:
+    %n0 = load &acc : *i32 !70:30
+    %n1 = load &acc : *i32 !70:36
+    %n2 = load %n1 : i32 !70:36
+    %n3 = load &k : i32 !70:42
+    store %n0 <- %n2 + %n3 : i32 !70:30
+    ret
+}
+
+define uses_member<_Z11uses_memberR7Counteri>(&c : *Counter, &n : i32) : i32 !81:5 {
+  #entry [start]:
+    %n0 = load &c : *Counter !82:3
+    %n1 = load &n : i32 !82:13
+    store %n0.Counter.count <- %n1 : i32 !82:3
+    %n2 = load &c : *Counter !83:3
+    store %n2.Counter.spare <- 0 : i32 !83:3
+    %n3 = load &c : *Counter !84:3
+    call Counter::bump<_ZN7Counter4bumpEi>(%n3 : *Counter, 2 : i32) : void !84:3
+    %n4 = load &c : *Counter !85:10
+    %n5 = call Counter::total<_ZNK7Counter5totalEv>(%n4 : *Counter) : i32 !85:10
+    ret %n5
+}
+
+define writes_member<_Z13writes_memberR7Counteri>(&c : *Counter, &n : i32) : i32 !90:5 {
+  #entry [start]:
+    %n0 = load &c : *Counter !91:3
+    %n1 = load &n : i32 !91:13
+    store %n0.Counter.count <- %n1 : i32 !91:3
+    ret 0
+}

@@ -160,8 +160,31 @@ private:
   struct LoopTargets {
     std::string BreakLabel;
     std::string ContinueLabel;
+    /// How many scopes were open when the loop was entered. `break` and
+    /// `continue` leave every scope inner to this one.
+    size_t ScopeDepth = 0;
   };
   std::vector<LoopTargets> Loops;
+
+  // -- scopes --------------------------------------------------------------
+  //
+  // Every variable declared in a block dies when the block closes, and a
+  // checker cannot know that unless the IR says so. `exit_scope` is what says
+  // it. Without these markers a local appears, to any consumer, to live until
+  // the procedure returns — which is wrong for anything reasoning about the
+  // lifetime of a stack address.
+
+  /// Variables declared in each open scope, innermost last.
+  std::vector<std::vector<std::string>> Scopes;
+
+  void openScope();
+  /// Close the innermost scope, emitting `exit_scope` for what it declared.
+  void closeScope(clang::SourceLocation SLoc);
+  /// Emit `exit_scope` for every scope inner to `Depth`, innermost first,
+  /// without popping. Used before a jump that leaves several scopes at once.
+  void unwindScopesTo(size_t Depth, clang::SourceLocation SLoc);
+  /// Emit one `exit_scope` for `Scopes[Index]`, if it declared anything.
+  void emitScopeExit(size_t Index, clang::SourceLocation SLoc);
 };
 
 } // namespace qed

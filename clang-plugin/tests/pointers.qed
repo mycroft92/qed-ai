@@ -40,6 +40,7 @@ define use_helper(&a : i32) : i32 !11:5 {
     %n1 = call helper(%n0 : i32) : i32 !12:11
     store &r <- %n1 : i32 !12:11
     %n2 = load &r : i32 !13:10
+    exit_scope &r !13:3
     ret %n2 + (i32) sizeof(Node)
 }
 
@@ -79,5 +80,6 @@ define do_loop(&n : i32) : i32 !18:5 {
 
   #do_after_3 [join]:
     %n3 = load &i : i32 !21:10
+    exit_scope &i !21:3
     ret %n3
 }

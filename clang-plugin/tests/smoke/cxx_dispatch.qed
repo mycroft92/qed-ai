@@ -37,6 +37,7 @@ define intra_null_receiver<_Z19intra_null_receiverv>() : i32 !27:5 {
     store &s <- null : *Shape !28:14
     %n0 = load &s : *Shape !29:10
     %n1 = load %n0.Shape.sides : i32 !29:10
+    exit_scope &s !29:3
     ret %n1
 }
 
@@ -55,6 +56,7 @@ define inter_null_receiver<_Z19inter_null_receiverv>() : i32 !36:5 {
     store &s <- null : *Shape !37:14
     %n0 = load &s : *Shape !38:20
     %n1 = call call_area<_Z9call_areaP5Shape>(%n0 : *Shape) : i32 !38:10
+    exit_scope &s !38:3
     ret %n1
 }
 
@@ -70,6 +72,7 @@ define intra_reference_from_null<_Z25intra_reference_from_nullv>() : i32 !43:5 {
     store &r <- %n0 : *i32 !45:12
     %n1 = load &r : *i32 !46:10
     %n2 = load %n1 : i32 !46:10
+    exit_scope &p, &r !46:3
     ret %n2 + 1
 }
 
@@ -88,6 +91,7 @@ define inter_reference_from_null<_Z25inter_reference_from_nullv>() : i32 !53:5 {
     store &p <- null : *i32 !54:12
     %n0 = load &p : *i32 !55:16
     %n1 = call bump<_Z4bumpRi>(%n0 : *i32) : i32 !55:10
+    exit_scope &p !55:3
     ret %n1
 }
 

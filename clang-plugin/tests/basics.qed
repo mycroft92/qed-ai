@@ -31,6 +31,7 @@ define max(&a : i32, &b : i32) : i32 !5:5 {
 
   #if_join_2 [join]:
     %n4 = load &best : i32 !8:10
+    exit_scope &best !8:3
     ret %n4
 }
 
@@ -67,7 +68,9 @@ define sum_to(&n : i32) : i32 !11:5 {
     jmp #for_head_0
 
   #for_after_4 [join]:
+    exit_scope &i !15:3
     %n5 = load &total : i32 !16:10
+    exit_scope &total !16:3
     ret %n5
 }
 
