@@ -232,6 +232,7 @@ broken.
 | `--explain <id>` | Why one finding was reported |
 | `--diagnostic <path>` | Write a support bundle |
 | `--findings-db <path>` | Record this run, with history across runs |
+| `--models <dir>` | Describe procedures the analysis base has no source for |
 
 `--sequential` changes execution order, never findings. Output is sorted before
 rendering, so parallel runs are byte-identical to sequential ones and diffable
@@ -387,6 +388,37 @@ contract: [`docs/FINDINGS_DB.md`](docs/FINDINGS_DB.md). Values are JSON in a
 qed findings --db findings.redb runs      # every run
 qed findings --db findings.redb show <id> # one finding, as JSON
 ```
+
+### Describing what you cannot analyze
+
+Every real program calls things whose source is absent — `malloc`, a vendor
+SDK, a register write behind inline asm. Treating them all as unknown is sound
+and useless; guessing is fast and wrong. Describe them instead:
+
+```bash
+qed analyze --models models/ build/*.qed
+```
+
+A model is a `.qed` file with a hand-written body. The textual IR is
+human-writable by design, so this needs no new format — the call graph sees it,
+the scheduler analyzes callees first, and summaries land before any caller needs
+them.
+
+Three rules, all enforced rather than assumed:
+
+- **A real definition always wins.** If your program defines `malloc`, that is
+  what runs; the model is reported as shadowed.
+- **One model per procedure.** Two is a load error, never last-wins.
+- **A finding says when it rests on one.**
+
+```
+what the analysis had to assume
+  - `get_config` was described by a model, not analyzed from source
+```
+
+That last one is what makes a wrong verdict traceable to a bad model rather
+than mystifying. Full design, including the tiers and where intrinsics fit,
+in [`docs/MODELS.md`](docs/MODELS.md).
 
 ### Step by step
 

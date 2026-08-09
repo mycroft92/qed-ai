@@ -66,6 +66,9 @@ struct Options {
     diagnostic: Option<PathBuf>,
     /// Record this run's findings here, so their history survives it.
     findings_db: Option<PathBuf>,
+    /// Directories of model units — `.qed` files describing procedures the
+    /// analysis base does not define. See `docs/MODELS.md`.
+    models: Vec<PathBuf>,
     /// Show why one finding was reported, named by its stable id.
     explain: Option<String>,
     /// Fail rather than silently doing a full analysis when the cache turns
@@ -142,6 +145,13 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
                 at += 1;
             }
             "--sequential" => options.sequential = true,
+            "--models" => {
+                let Some(path) = value("--models") else {
+                    return exit::tool_error();
+                };
+                options.models.push(PathBuf::from(path));
+                at += 1;
+            }
             "--findings-db" => {
                 let Some(path) = value("--findings-db") else {
                     return exit::tool_error();
@@ -265,7 +275,30 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
         }
     }
 
+    // Model units, loaded before analysis. A load error here is fatal: a model
+    // silently missing would change every finding that depended on it.
+    let mut model_modules = Vec::new();
+    let mut seen_models: HashMap<String, PathBuf> = HashMap::new();
+    for dir in &options.models {
+        match load_models(dir, &mut seen_models) {
+            Ok(loaded) => model_modules.extend(loaded),
+            Err(message) => {
+                error!(%message, "cannot load models");
+                eprintln!("qed: {message}");
+                return exit::tool_error();
+            }
+        }
+    }
+    if !model_modules.is_empty() {
+        info!(
+            files = model_modules.len(),
+            procedures = seen_models.len(),
+            "models loaded"
+        );
+    }
+
     let borrowed: Vec<&Module> = modules.iter().collect();
+    let borrowed_models: Vec<&Module> = model_modules.iter().collect();
     let summaries = SummaryStore::new();
     let run_checkers = |ctx: &qed_driver::AnalysisCtx<'_>, log: &mut qed_report::IssueLog| {
         for checker in &checkers {
@@ -306,8 +339,13 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
         // Full run. With a cache, everything is written back so the next
         // incremental run has something to work from.
         Ok(cache) => {
-            let outcome =
-                qed_driver::run(&borrowed, &summaries, driver_config(&options), run_checkers);
+            let outcome = qed_driver::run_with_models(
+                &borrowed,
+                &borrowed_models,
+                &summaries,
+                driver_config(&options),
+                run_checkers,
+            );
             if let Some(cache) = &cache {
                 seed_cache(cache, &borrowed, &summaries, &checkers);
             }
@@ -329,6 +367,34 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
     );
 
     let mut log = outcome.log;
+
+    // Findings *inside* a model are noise — nobody wants a dead-store report in
+    // a stub. Findings that merely *rest on* one keep it, recorded as an
+    // approximation so a wrong verdict traceable to a bad model says so.
+    if !model_modules.is_empty() {
+        let modelled: std::collections::HashSet<String> = model_modules
+            .iter()
+            .flat_map(|module| module.procedures.iter())
+            .filter(|proc| proc.attrs.is_defined)
+            .map(|proc| proc.name().to_string())
+            .collect();
+        let calls_models = modelled_callees_by_procedure(&borrowed, &modelled);
+        log.retain(|issue| !modelled.contains(&issue.procedure.to_string()));
+        log.annotate(|issue| {
+            calls_models
+                .get(&issue.procedure.to_string())
+                .map(|names| {
+                    names
+                        .iter()
+                        .map(|function| qed_report::Approximation::ModelUsed {
+                            function: function.clone(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        });
+    }
+
     log.anchor_by(|issue| source_of.get(&issue.procedure.to_string()).copied());
 
     let tool = ToolInfo {
@@ -742,4 +808,95 @@ fn record_findings(
             eprintln!("qed: {error}");
         }
     }
+}
+
+/// Read every `.qed` file under `dir` as a model unit.
+///
+/// Two model bodies for one procedure is a **load error**, never last-wins:
+/// silent last-wins is how you end up debugging why `malloc` behaves
+/// differently depending on directory iteration order. See `docs/MODELS.md` §4.
+fn load_models(
+    dir: &std::path::Path,
+    seen: &mut HashMap<String, PathBuf>,
+) -> Result<Vec<Module>, String> {
+    let entries = std::fs::read_dir(dir)
+        .map_err(|error| format!("cannot read model directory `{}`: {error}", dir.display()))?;
+
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "qed"))
+        .collect();
+    paths.sort(); // deterministic, so a duplicate is reported against a stable file
+
+    let mut out = Vec::new();
+    for path in paths {
+        let source = std::fs::read_to_string(&path)
+            .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
+        let module = qed_textual::parse_module(&source)
+            .map_err(|error| format!("{}:{error}", path.display()))?;
+
+        // A malformed model would poison every caller, so it is checked as
+        // strictly as any other input.
+        let errors: Vec<String> = qed_ir::validate(&module)
+            .into_iter()
+            .filter(|d| d.severity == qed_ir::Severity::Error)
+            .map(|d| d.to_string())
+            .collect();
+        if !errors.is_empty() {
+            return Err(format!(
+                "the model `{}` is ill-formed:\n  {}",
+                path.display(),
+                errors.join("\n  ")
+            ));
+        }
+
+        for proc in module.procedures.iter().filter(|p| p.attrs.is_defined) {
+            let name = proc.name().to_string();
+            if let Some(first) = seen.get(&name) {
+                return Err(format!(
+                    "two models define `{name}`: `{}` and `{}`.\n     \
+                     One model per procedure — see docs/MODELS.md §4.",
+                    first.display(),
+                    path.display()
+                ));
+            }
+            seen.insert(name, path.clone());
+        }
+        out.push(module);
+    }
+    Ok(out)
+}
+
+/// For each procedure in the program, which of its statically known callees are
+/// described by a model.
+fn modelled_callees_by_procedure(
+    modules: &[&Module],
+    modelled: &std::collections::HashSet<String>,
+) -> HashMap<String, Vec<String>> {
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+    for module in modules {
+        for proc in &module.procedures {
+            let mut names: Vec<String> = Vec::new();
+            for node in proc.nodes() {
+                for instr in &node.instrs {
+                    if let qed_ir::Instr::Call {
+                        callee: qed_ir::Exp::Const(qed_ir::Const::Fun(name)),
+                        ..
+                    } = instr
+                    {
+                        let name = name.to_string();
+                        if modelled.contains(&name) && !names.contains(&name) {
+                            names.push(name);
+                        }
+                    }
+                }
+            }
+            if !names.is_empty() {
+                names.sort();
+                out.insert(proc.name().to_string(), names);
+            }
+        }
+    }
+    out
 }

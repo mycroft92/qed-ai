@@ -1,0 +1,7 @@
+.language = c
+.source = "models/config.qed"
+
+define get_config() : *i32 !1:1 {
+  #entry [start]:
+    ret null
+}

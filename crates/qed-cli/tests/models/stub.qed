@@ -1,0 +1,12 @@
+.language = c
+.source = "models/stub.qed"
+
+define helper() : i32 !1:1 {
+  local &x : i32;
+
+  #entry [start]:
+    var_begin &x : i32 !2:7
+    store &x <- 1 : i32 !3:5
+    exit_scope &x !4:3
+    ret 0
+}

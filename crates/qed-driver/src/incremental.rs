@@ -188,6 +188,8 @@ where
                     summaries,
                     has_unresolved_calls: graph.has_unresolved_calls(*member),
                     round: 0,
+                    is_model: graph.is_modelled(*member),
+                    modelled_callees: graph.modelled_callees(*member),
                 };
                 analyze(&ctx, &mut result.outcome.log);
                 result.outcome.procedures_analyzed += 1;

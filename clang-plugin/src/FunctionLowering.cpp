@@ -913,11 +913,23 @@ std::string FunctionLowering::call(const CallExpr *E, bool WantValue) {
   if (failed())
     return "0";
 
+  // `[virtual]` and `[indirect]` are mutually exclusive descriptions of how the
+  // callee is reached; `[noreturn]` is orthogonal and can accompany either.
   std::string Flags;
   if (Virtual)
-    Flags = "[virtual] ";
+    Flags += "[virtual] ";
   else if (Indirect)
-    Flags = "[indirect] ";
+    Flags += "[indirect] ";
+
+  // Clang already knows: `abort`, `exit`, `_Exit`, `longjmp`, anything marked
+  // `_Noreturn` or `__attribute__((noreturn))`. Passing it through is tier-2
+  // modelling in the sense of `docs/MODELS.md` — a fact about the declaration,
+  // recorded by the frontend, interpreted by whoever cares. Without it, code
+  // after `abort()` looks reachable to every analysis.
+  if (const FunctionDecl *Callee = E->getDirectCallee();
+      Callee && Callee->isNoReturn())
+    Flags += "[noreturn] ";
+
   std::string Loc = locOf(E->getBeginLoc());
 
   if (!WantValue || E->getType()->isVoidType()) {

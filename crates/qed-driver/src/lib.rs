@@ -95,6 +95,12 @@ pub struct AnalysisCtx<'a> {
     /// Which round of a recursive component's iteration this is. Zero for a
     /// non-recursive component.
     pub round: u32,
+    /// Whether this procedure's own body came from a model. Findings inside a
+    /// model are noise — nobody wants a dead-store report in a stub.
+    pub is_model: bool,
+    /// Statically known callees described by a model rather than by source.
+    /// A finding here rests on those.
+    pub modelled_callees: Vec<Procname>,
 }
 
 /// The outcome of a run.
@@ -123,21 +129,49 @@ pub fn run<F>(modules: &[&Module], summaries: &SummaryStore, config: Config, ana
 where
     F: Fn(&AnalysisCtx<'_>, &mut IssueLog) + Send + Sync,
 {
-    let span = info_span!("driver", modules = modules.len());
+    run_with_models(modules, &[], summaries, config, analyze)
+}
+
+/// As [`run`], with a set of model units.
+///
+/// Models are ordinary compile units with one difference in precedence: a
+/// procedure the program defines for itself always wins. See
+/// [`docs/MODELS.md`](../../../docs/MODELS.md) §4.
+pub fn run_with_models<F>(
+    modules: &[&Module],
+    models: &[&Module],
+    summaries: &SummaryStore,
+    config: Config,
+    analyze: F,
+) -> Outcome
+where
+    F: Fn(&AnalysisCtx<'_>, &mut IssueLog) + Send + Sync,
+{
+    let span = info_span!("driver", modules = modules.len(), models = models.len());
     let _entered = span.enter();
 
-    let graph = CallGraph::build(modules.iter().copied());
+    let graph =
+        CallGraph::build_with_models(modules.iter().copied(), models.iter().copied());
     graph.report_gaps();
     let condensation = Condensation::of(&graph);
     let schedule = Schedule::of(&condensation);
 
     // One lookup table from name to body, so a worker never scans modules.
-    let bodies: HashMap<Procname, &Procdesc> = modules
+    // The program's own bodies first; a model only supplies one the program did
+    // not define, which is the precedence rule made concrete.
+    let mut bodies: HashMap<Procname, &Procdesc> = modules
         .iter()
         .flat_map(|module| module.procedures.iter())
         .filter(|proc| proc.attrs.is_defined)
         .map(|proc| (proc.name(), proc))
         .collect();
+    for proc in models
+        .iter()
+        .flat_map(|module| module.procedures.iter())
+        .filter(|proc| proc.attrs.is_defined)
+    {
+        bodies.entry(proc.name()).or_insert(proc);
+    }
 
     info!(
         procedures = bodies.len(),
@@ -247,6 +281,8 @@ where
                 summaries,
                 has_unresolved_calls: graph.has_unresolved_calls(*member),
                 round,
+                is_model: graph.is_modelled(*member),
+                modelled_callees: graph.modelled_callees(*member),
             };
             analyze(&ctx, &mut round_log);
             round_analyzed += 1;

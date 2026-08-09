@@ -153,6 +153,13 @@ pub enum Approximation {
     /// The run did not see everything it needed — a partial capture, a
     /// translation unit that failed to lower, a cache from another build.
     IncompleteInput { reason: String },
+    /// A callee had no source and was described by a model instead.
+    ///
+    /// A wrong model silently poisons every caller of the function it
+    /// describes, and in most tools it is invisible in the finding. Recording
+    /// it is what turns "why did it say that?" into "the `memcpy` model is
+    /// wrong". See `docs/MODELS.md` §5.
+    ModelUsed { function: String },
 }
 
 impl fmt::Display for Approximation {
@@ -176,6 +183,9 @@ impl fmt::Display for Approximation {
             }
             Approximation::IncompleteInput { reason } => {
                 write!(f, "the run had incomplete input: {reason}")
+            }
+            Approximation::ModelUsed { function } => {
+                write!(f, "`{function}` was described by a model, not analyzed from source")
             }
         }
     }

@@ -50,6 +50,12 @@ pub struct CallGraph {
     /// Procedures that have a body. A declaration is a graph node — something
     /// calls it — but nothing schedules it.
     defined: Vec<bool>,
+    /// Procedures whose body came from a model rather than from the program.
+    ///
+    /// Kept so that findings inside a model can be suppressed, so a caller's
+    /// finding can record `ModelUsed`, and so `MissingSummary` is not reported
+    /// for something deliberately described. See `docs/MODELS.md`.
+    modelled: HashSet<Procname>,
 }
 
 impl CallGraph {
@@ -61,7 +67,51 @@ impl CallGraph {
     /// the reason `Procname` will eventually need translation-unit identity.
     /// See `docs/DRIVER.md`.
     pub fn build<'a>(modules: impl IntoIterator<Item = &'a Module>) -> CallGraph {
+        CallGraph::build_with_models(modules, std::iter::empty())
+    }
+
+    /// Build over the program's own units plus a set of model units.
+    ///
+    /// Precedence is `docs/MODELS.md` §4: **a real definition always wins**. A
+    /// model describes a procedure the analysis base does not define, so a
+    /// program that defines `malloc` gets its own, and the model is recorded as
+    /// shadowed rather than silently merged.
+    pub fn build_with_models<'a>(
+        modules: impl IntoIterator<Item = &'a Module>,
+        models: impl IntoIterator<Item = &'a Module>,
+    ) -> CallGraph {
         let mut graph = CallGraph::default();
+        let program: Vec<&Module> = modules.into_iter().collect();
+        let models: Vec<&Module> = models.into_iter().collect();
+
+        // Which procedures the program defines for itself. Anything here beats
+        // a model of the same name.
+        let defined_by_program: HashSet<Procname> = program
+            .iter()
+            .flat_map(|module| module.procedures.iter())
+            .filter(|proc| proc.attrs.is_defined)
+            .map(|proc| proc.name())
+            .collect();
+
+        for module in &models {
+            for proc in &module.procedures {
+                if defined_by_program.contains(&proc.name()) {
+                    debug!(
+                        procedure = %proc.name(),
+                        "model shadowed by a definition in the analysis base"
+                    );
+                    continue;
+                }
+                graph.modelled.insert(proc.name());
+            }
+        }
+
+        graph.build_into(program.into_iter().chain(models));
+        graph
+    }
+
+    fn build_into<'a>(&mut self, modules: impl IntoIterator<Item = &'a Module>) {
+        let graph = self;
 
         // Two passes: every procedure becomes a node before any edge is added,
         // so an edge never has to create the node it points at and ordering
@@ -86,9 +136,29 @@ impl CallGraph {
             defined = graph.defined.iter().filter(|d| **d).count(),
             edges = graph.callees.iter().map(BTreeSet::len).sum::<usize>(),
             unresolved = graph.unresolved.len(),
+            modelled = graph.modelled.len(),
             "call graph built"
         );
-        graph
+    }
+
+    /// Whether this procedure's body came from a model.
+    pub fn is_modelled(&self, node: NodeIndex) -> bool {
+        self.modelled.contains(&self.procs[node])
+    }
+
+    /// The statically known callees of `node` that are described by a model.
+    ///
+    /// What a finding in `node` rests on, and the source of its
+    /// [`ModelUsed`](qed_report::Approximation::ModelUsed) approximations.
+    pub fn modelled_callees(&self, node: NodeIndex) -> Vec<Procname> {
+        let mut out: Vec<Procname> = self
+            .callees(node)
+            .map(|callee| self.procs[callee])
+            .filter(|name| self.modelled.contains(name))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
     }
 
     fn intern(&mut self, name: Procname, defined: bool) -> NodeIndex {

@@ -27,6 +27,8 @@ Six companion documents go deeper:
   scheduling, the recursion policy, and what parallelism costs.
 - [`docs/FINDINGS_DB.md`](docs/FINDINGS_DB.md) — the schema a reporting tool
   reads, and why it is a contract rather than an API.
+- [`docs/MODELS.md`](docs/MODELS.md) — describing procedures with no source:
+  the three tiers, precedence, and why there is no universal knowledge base.
 - [`docs/READING_LIST.md`](docs/READING_LIST.md) — what to read, in the order
   you will want it.
 - [`docs/BUG_SUMMARIES.md`](docs/BUG_SUMMARIES.md) — the per-crate record of

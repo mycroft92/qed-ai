@@ -74,3 +74,17 @@ int irreducible(int n) {
   }
   return i;
 }
+
+// -- noreturn ----------------------------------------------------------------
+//
+// Declared here rather than pulled from <stdlib.h>, so the golden does not
+// depend on which libc happens to be installed. Clang knows `bail` never
+// returns, and the lowering passes that through as `[noreturn]` — without it,
+// the code after the call looks reachable to every analysis.
+
+void bail(void) __attribute__((noreturn));
+
+int guarded(int n) {
+  if (n < 0) bail();
+  return n;
+}

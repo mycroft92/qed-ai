@@ -38,6 +38,8 @@ commands:
         --sequential         analyze one component at a time
         --explain <id>       show why one finding was reported, by its id
         --findings-db <path> record this run's findings, with their history
+        --models <dir>       load `.qed` models for procedures with no source
+                             (see docs/MODELS.md)
         --diagnostic <path>  write a support bundle: the findings, the exact IR
                              analyzed, and which build produced them. A `.gz`
                              path writes one compressed file to send; anything

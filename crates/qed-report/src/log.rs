@@ -81,6 +81,31 @@ impl IssueLog {
         }
     }
 
+    /// Drop every finding `keep` rejects.
+    ///
+    /// Filtering belongs here rather than in each checker so that the
+    /// deduplication index stays consistent with the findings — the dedup key
+    /// includes the location, and a stale index would let a removed finding
+    /// block a later identical one.
+    pub fn retain(&mut self, keep: impl Fn(&Issue) -> bool) {
+        self.issues.retain(|issue| keep(issue));
+        self.seen = self.issues.iter().map(|issue| issue.dedup_key()).collect();
+    }
+
+    /// Append approximations to every finding.
+    ///
+    /// For facts known only to whoever assembled the run rather than to the
+    /// checker — that a callee was described by a model, say, which the checker
+    /// has no way to distinguish from ordinary source.
+    pub fn annotate(&mut self, extra: impl Fn(&Issue) -> Vec<crate::Approximation>) {
+        for issue in &mut self.issues {
+            let mut more = extra(issue);
+            if !more.is_empty() {
+                issue.approximations.append(&mut more);
+            }
+        }
+    }
+
     /// Fill in `file` on every location that does not have one.
     ///
     /// Instruction locations in the IR carry only a line and column; the file
