@@ -204,3 +204,72 @@ fn phase_two_does_not_need_the_compiler() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// -- the CLI surface --------------------------------------------------------
+//
+// One way to say a thing, and a refusal when two options contradict. These are
+// cheap to test and expensive to notice by hand once the surface has grown.
+
+fn run(args: &[&str]) -> (String, Option<i32>) {
+    let out = Command::new(qed()).args(args).output().expect("qed");
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    (text, out.status.code())
+}
+
+#[test]
+fn selecting_and_disabling_the_same_checker_is_refused() {
+    // This used to run zero checkers and print "No issues found." — a clean
+    // bill of health from an analysis that never happened, which is the exact
+    // failure the coverage reporting exists to prevent.
+    let (text, code) = run(&[
+        "analyze",
+        "--checkers",
+        "liveness",
+        "--disable",
+        "liveness",
+        "nonexistent.qed",
+    ]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("no checkers to run"), "{text}");
+}
+
+#[test]
+fn sequential_and_jobs_are_not_the_same_knob() {
+    // `--jobs` sizes the worker pool; `--sequential` bypasses the scheduler.
+    // Asking for both is a contradiction, and silently letting one win hides
+    // which one did.
+    let (text, code) = run(&["analyze", "--jobs", "4", "--sequential", "nonexistent.qed"]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("--sequential"), "{text}");
+}
+
+#[test]
+fn cache_modifiers_need_a_cache() {
+    // `--require-warm` always said so. `--rebuild` used to be a silent no-op,
+    // which is worse than an error: someone asking for a rebuild and getting
+    // an ordinary run has no way to tell.
+    for flag in ["--rebuild", "--require-warm"] {
+        let (text, code) = run(&["analyze", flag, "nonexistent.qed"]);
+        assert_eq!(code, Some(2), "{flag}: {text}");
+        assert!(text.contains("needs `--cache"), "{flag}: {text}");
+    }
+}
+
+#[test]
+fn a_spec_and_loose_files_are_not_combined() {
+    // Two ways to name the same input, meaning different things. Refused
+    // rather than merged, because merging would silently analyze a scope the
+    // spec does not describe.
+    let (text, code) = run(&["analyze", "--spec", "b.json", "loose.qed"]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("not both"), "{text}");
+}
+
+#[test]
+fn errors_only_has_exactly_one_spelling() {
+    // `--quiet` was an undocumented second name for `--errors-only`.
+    let (text, code) = run(&["check", "--quiet", "nonexistent.qed"]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("unknown option"), "{text}");
+}

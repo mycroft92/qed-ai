@@ -222,6 +222,17 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
     // downstream: loose files synthesize a one-artifact spec. A second code
     // path would drift, and the drift would surface as findings that appear in
     // one mode and not the other.
+    if options.sequential && options.jobs.is_some_and(|n| n > 1) {
+        // Not the same knob: `--jobs` sizes the worker pool, `--sequential`
+        // bypasses the scheduler. Asking for both is a contradiction, and
+        // silently letting one win hides which.
+        error!("--sequential contradicts --jobs");
+        eprintln!(
+            "qed: `--sequential` bypasses the parallel scheduler, so `--jobs <n>` has\n     nothing to size. Pass one or the other."
+        );
+        return exit::tool_error();
+    }
+
     let spec = match &spec_path {
         Some(path) => {
             if !paths.is_empty() {
@@ -561,6 +572,17 @@ fn select(options: &Options) -> Option<Vec<&'static Registered>> {
         None => qed_checkers::defaults(),
     };
     chosen.retain(|checker| !options.disabled.iter().any(|name| name == checker.name));
+    // Running nothing and printing "No issues found." is a clean bill of
+    // health from an analysis that never happened — the same failure mode as a
+    // procedure the frontend refused, and the one this tool goes out of its
+    // way not to have. `--checkers x --disable x` is a mistake, not a request.
+    if chosen.is_empty() {
+        error!("no checkers left to run");
+        eprintln!(
+            "qed: `--checkers`/`--disable` leave no checkers to run, so there would be\n     nothing to report. Drop one of them, or use `qed checkers list`."
+        );
+        return None;
+    }
     Some(chosen)
 }
 
@@ -611,10 +633,19 @@ fn load(path: &std::path::Path) -> Option<Module> {
 /// should never be invisible.
 fn open_cache(options: &Options) -> Result<Option<qed_summaries::Cache>, ExitCode> {
     let Some(path) = &options.cache else {
-        if options.require_warm {
-            error!("--require-warm needs --cache");
-            eprintln!("qed: `--require-warm` needs `--cache <path>`");
-            return Err(exit::tool_error());
+        // Both of these modify a cache, so neither means anything without one.
+        // `--require-warm` already said so; `--rebuild` used to be a silent
+        // no-op, which is worse than an error — someone asking for a rebuild
+        // and getting an ordinary run has no way to tell.
+        for (flag, set) in [
+            ("--require-warm", options.require_warm),
+            ("--rebuild", options.rebuild),
+        ] {
+            if set {
+                error!(flag, "needs --cache");
+                eprintln!("qed: `{flag}` needs `--cache <path>`");
+                return Err(exit::tool_error());
+            }
         }
         return Ok(None);
     };

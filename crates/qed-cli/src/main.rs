@@ -38,14 +38,26 @@ commands:
       analyzes nothing. Phase two (`analyze --spec`) needs only those files,
       so it can run on another machine days later.
 
-  analyze [options] <file.qed>...
+  analyze [options] <file.qed>... | --spec <spec.json>
       run checkers and report findings
+
+      Phase two. Reads IR and nothing else — no compiler, no headers, no build
+      tree. Loose files synthesize a one-artifact spec, so both forms are the
+      same code path.
+
+        --spec <path>        analyze a captured build instead of loose files
         --format text|json   output format          [default: text]
         --out <path>         write the report here instead of stdout
         --checkers <a,b>     run only these checkers
         --disable <a,b>      run everything except these
         --jobs <n>           worker threads      [default: available cores]
-        --sequential         analyze one component at a time
+        --sequential         bypass the parallel scheduler entirely; for
+                             debugging the scheduler, not for `--jobs 1`
+        --cache <path>       analyze incrementally against this cache, and
+                             update it
+        --rebuild            ignore what the cache holds, then rewrite it
+        --require-warm       fail rather than silently doing a full analysis
+                             when the cache turns out to be empty
         --explain <id>       show why one finding was reported, by its id
         --findings-db <path> record this run's findings, with their history
         --models <dir>       load `.qed` models for procedures with no source
@@ -212,7 +224,7 @@ fn check(args: &[String]) -> ExitCode {
             "--print" => print = true,
             // `--quiet` was this flag's name before `-v` existed. It reads as
             // log control now, and this is output control, so it was renamed.
-            "--errors-only" | "--quiet" => errors_only = true,
+            "--errors-only" => errors_only = true,
             other if other.starts_with('-') => {
                 error!(option = other, "unknown option");
                 eprintln!("qed: unknown option `{other}`\n\n{USAGE}");
