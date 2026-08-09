@@ -25,6 +25,8 @@ Six companion documents go deeper:
   checkers declare their own options.
 - [`docs/DRIVER.md`](docs/DRIVER.md) — the call graph, SCC condensation, wave
   scheduling, the recursion policy, and what parallelism costs.
+- [`docs/FINDINGS_DB.md`](docs/FINDINGS_DB.md) — the schema a reporting tool
+  reads, and why it is a contract rather than an API.
 - [`docs/BUG_SUMMARIES.md`](docs/BUG_SUMMARIES.md) — the per-crate record of
   what broke, why, and what was decided.
 
@@ -108,6 +110,7 @@ Each crate depends only on those above it.
 | `qed-frontend-c` | Drives the Clang plugin, ingests textual IR, builds a `Tenv` |
 | `qed-absint` | Level 2: domain traits, combinators, CFG views, WTO fixpoint |
 | `qed-report` | `IssueType` registry, `IssueLog`, traces, source anchoring, JSON/SARIF output |
+| `qed-findings` | Findings kept across runs, with source, for reporting tools to read |
 | `qed-checkers` | One module per checker |
 | `qed-summaries` | Typed sharded summary store, content hashing, `redb` cache |
 | `qed-driver` | Call graph, SCC scheduling, parallel execution |

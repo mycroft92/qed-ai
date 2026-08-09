@@ -358,6 +358,7 @@ dependencies = [
  "qed-absint",
  "qed-checkers",
  "qed-driver",
+ "qed-findings",
  "qed-ir",
  "qed-report",
  "qed-summaries",
@@ -378,6 +379,18 @@ dependencies = [
  "qed-summaries",
  "qed-textual",
  "rayon",
+ "tracing",
+]
+
+[[package]]
+name = "qed-findings"
+version = "0.1.0"
+dependencies = [
+ "qed-report",
+ "redb",
+ "serde",
+ "serde_json",
+ "thiserror",
  "tracing",
 ]
 

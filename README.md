@@ -231,6 +231,7 @@ broken.
 | `--sequential` | One component at a time |
 | `--explain <id>` | Why one finding was reported |
 | `--diagnostic <path>` | Write a support bundle |
+| `--findings-db <path>` | Record this run, with history across runs |
 
 `--sequential` changes execution order, never findings. Output is sorted before
 rendering, so parallel runs are byte-identical to sequential ones and diffable
@@ -345,6 +346,47 @@ text, and it is what the analyzer actually reasoned about.
 The `.gz` form is one self-describing JSON document with the IR inlined, for
 sending: IR is repetitive text and compresses by roughly 3–4×, which beats a
 support thread asking for one more file at a time.
+
+### Keeping findings across runs
+
+```bash
+qed analyze --findings-db findings.redb build/*.qed
+```
+
+```bash
+$ qed findings --db findings.redb list
+c9986625d4af  regressed  seen   2x  runs 1-3  this pointer is null here and is dereferenced
+```
+
+A file of findings answers "what is wrong now". Only a record across runs
+answers the question anybody in front of a report actually has: **is this new,
+or has it been there for months? was it fixed last week and has it come back?**
+Every finding has a stable id, so tracking one over time only needs the
+sequence to have been kept.
+
+| `status` | Means |
+|---|---|
+| `new` | Not in the previous run |
+| `open` | In both |
+| `fixed` | Present before, absent now, and a **full** run looked |
+| `regressed` | Fixed at some point, and back |
+
+Status only moves to `fixed` on a full run. A finding missing from an
+*incremental* run was not necessarily fixed — it may not have been looked at,
+and treating that as a fix would report phantom progress.
+
+The database also stores the **source text** each finding points at, because a
+report that highlights code has to have the code, and by the time anyone opens
+it the working tree has usually moved on.
+
+It is meant to be read by other tools, so its schema — not any API — is the
+contract: [`docs/FINDINGS_DB.md`](docs/FINDINGS_DB.md). Values are JSON in a
+`redb` file; a consumer needs a `redb` reader and nothing else.
+
+```bash
+qed findings --db findings.redb runs      # every run
+qed findings --db findings.redb show <id> # one finding, as JSON
+```
 
 ### Step by step
 

@@ -1,0 +1,83 @@
+.language = c
+.source = "/Users/madhukar/work/pl_projects/qed/tests/dead_stores.c"
+
+declare sink(&p0 : i32) : i32 !11:5
+
+define overwritten_immediately(&n : i32) : i32 !15:5 {
+  local &y : i32;
+
+  #entry [start]:
+    var_begin &y : i32 !16:7
+    %n0 = load &n : i32 !16:11
+    store &y <- (%n0 * 2) : i32 !16:11
+    %n1 = load &n : i32 !17:7
+    store &y <- (%n1 * 3) : i32 !17:3
+    %n2 = load &y : i32 !18:10
+    exit_scope &y !18:3
+    ret %n2
+}
+
+define never_read(&n : i32) : i32 !23:5 {
+  local &unused : i32;
+
+  #entry [start]:
+    var_begin &unused : i32 !24:7
+    %n0 = load &n : i32 !24:16
+    store &unused <- (%n0 + 1) : i32 !24:16
+    exit_scope &unused !25:3
+    ret 0
+}
+
+define dead_on_all_paths(&c : i32) : i32 !30:5 {
+  local &x : i32;
+
+  #entry [start]:
+    var_begin &x : i32 !31:7
+    store &x <- 1 : i32 !32:3
+    %n0 = load &c : i32 !33:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] %n0 !33:7
+    exit_scope &x !34:5
+    ret 2
+
+  #if_else_1 [prune]:
+    prune [if] not %n0 !33:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    exit_scope &x !36:3
+    ret 3
+}
+
+define dead_at_scope_end(&n : i32) : i32 !44:5 {
+  local &total : i32;
+  local &scratch : i32;
+
+  #entry [start]:
+    var_begin &total : i32 !45:7
+    %n0 = load &n : i32 !45:15
+    store &total <- %n0 : i32 !45:15
+    var_begin &scratch : i32 !47:9
+    %n1 = load &n : i32 !48:15
+    store &scratch <- (%n1 * 2) : i32 !48:5
+    exit_scope &scratch !49:3
+    %n2 = load &total : i32 !50:10
+    exit_scope &total !50:3
+    ret %n2
+}
+
+define clobbered_before_return(&n : i32) : i32 !55:5 {
+  local &r : i32;
+
+  #entry [start]:
+    var_begin &r : i32 !56:7
+    %n0 = load &n : i32 !56:16
+    %n1 = call sink(%n0 : i32) : i32 !56:11
+    store &r <- %n1 : i32 !56:11
+    %n2 = load &n : i32 !58:7
+    store &r <- %n2 : i32 !58:3
+    exit_scope &r !59:3
+    ret 0
+}

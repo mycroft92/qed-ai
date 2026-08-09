@@ -9,6 +9,7 @@ members = [
     "crates/qed-checkers",
     "crates/qed-summaries",
     "crates/qed-driver",
+    "crates/qed-findings",
 ]
 
 [workspace.package]
@@ -29,6 +30,7 @@ qed-report = { path = "crates/qed-report" }
 qed-checkers = { path = "crates/qed-checkers" }
 qed-summaries = { path = "crates/qed-summaries" }
 qed-driver = { path = "crates/qed-driver" }
+qed-findings = { path = "crates/qed-findings" }
 
 flate2 = "1"
 imbl = "7"

@@ -64,6 +64,8 @@ struct Options {
     rebuild: bool,
     /// Write a support bundle here — see `diagnostic.rs`.
     diagnostic: Option<PathBuf>,
+    /// Record this run's findings here, so their history survives it.
+    findings_db: Option<PathBuf>,
     /// Show why one finding was reported, named by its stable id.
     explain: Option<String>,
     /// Fail rather than silently doing a full analysis when the cache turns
@@ -140,6 +142,13 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
                 at += 1;
             }
             "--sequential" => options.sequential = true,
+            "--findings-db" => {
+                let Some(path) = value("--findings-db") else {
+                    return exit::tool_error();
+                };
+                options.findings_db = Some(PathBuf::from(path));
+                at += 1;
+            }
             "--diagnostic" => {
                 let Some(path) = value("--diagnostic") else {
                     return exit::tool_error();
@@ -264,10 +273,12 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
         }
     };
 
+    let mut incremental = false;
     let outcome = match open_cache(&options) {
         Err(code) => return code,
         // Incremental: analyze what changed and whatever its summaries reach.
         Ok(Some(cache)) if !options.rebuild => {
+            incremental = true;
             let result = qed_driver::incremental::run(
                 &borrowed,
                 &summaries,
@@ -351,6 +362,12 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
             info!(path = %path.display(), "report written");
         }
         None => print!("{rendered}"),
+    }
+
+    // Recorded before the bundle, so a bundle written in the same invocation
+    // reflects a run the database already knows about.
+    if let Some(path) = &options.findings_db {
+        record_findings(path, &log, &tool, &checkers, incremental);
     }
 
     if let Some(path) = &options.diagnostic {
@@ -657,4 +674,72 @@ fn explain(
     println!("  qed --trace {} analyze --checkers {} <the same inputs>", issue.procedure, issue.checker);
 
     exit::CLEAN
+}
+
+/// Record this run in the findings database.
+///
+/// A failure here is reported and then ignored. The database is a record kept
+/// alongside the analysis, not a part of it, and a run that found real bugs
+/// should not exit non-zero because a disk was full.
+fn record_findings(
+    path: &std::path::Path,
+    log: &qed_report::IssueLog,
+    tool: &ToolInfo,
+    checkers: &[&'static Registered],
+    incremental: bool,
+) {
+    let db = match qed_findings::FindingsDb::open(path) {
+        Ok(db) => db,
+        Err(error) => {
+            error!(%error, path = %path.display(), "cannot open the findings database");
+            eprintln!("qed: {error}");
+            return;
+        }
+    };
+
+    let issues = log.issues();
+    let run = qed_findings::Run {
+        id: 0, // assigned on write
+        at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0),
+        tool_version: tool.version.to_string(),
+        tool_commit: tool.commit.to_string(),
+        tool_dirty: tool.dirty,
+        argv: std::env::args().collect(),
+        cwd: std::env::current_dir()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
+        checkers: checkers.iter().map(|c| c.name.to_string()).collect(),
+        findings: issues.len(),
+        incremental,
+    };
+
+    // The source is stored so a report can highlight code that has since
+    // changed. It stays local: the diagnostic bundle deliberately carries IR
+    // instead, because that is the artifact that leaves the machine.
+    let sources = qed_findings::collect_sources(&issues);
+
+    match db.record(run, &issues, &sources) {
+        Ok(id) => {
+            let new = issues
+                .iter()
+                .filter(|issue| {
+                    db.finding(&issue.id())
+                        .is_some_and(|s| s.status == qed_findings::Status::New)
+                })
+                .count();
+            info!(run = id, findings = issues.len(), new, "recorded");
+            eprintln!(
+                "qed: run {id} recorded in {} ({} finding(s), {new} new)",
+                path.display(),
+                issues.len()
+            );
+        }
+        Err(error) => {
+            error!(%error, "cannot record the run");
+            eprintln!("qed: {error}");
+        }
+    }
 }

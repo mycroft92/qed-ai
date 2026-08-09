@@ -23,6 +23,7 @@ qed-report.workspace = true
 qed-checkers.workspace = true
 qed-summaries.workspace = true
 qed-driver.workspace = true
+qed-findings.workspace = true
 flate2.workspace = true
 rayon.workspace = true
 serde.workspace = true

@@ -37,6 +37,7 @@ commands:
         --jobs <n>           worker threads      [default: available cores]
         --sequential         analyze one component at a time
         --explain <id>       show why one finding was reported, by its id
+        --findings-db <path> record this run's findings, with their history
         --diagnostic <path>  write a support bundle: the findings, the exact IR
                              analyzed, and which build produced them. A `.gz`
                              path writes one compressed file to send; anything
@@ -47,6 +48,10 @@ commands:
 
   checkers list
       list the checkers, their soundness, and what they report
+
+  findings list|show|runs --db <path>
+      read back what `analyze --findings-db` recorded: findings with their
+      history, which run introduced each, and what has been fixed
 
   version [--short]
       print the version, commit, and build provenance
@@ -97,6 +102,7 @@ fn main() -> ExitCode {
         Some("check") => check(&args[1..]),
         Some("analyze") => analyze::run(&args[1..], &options),
         Some("checkers") => checkers(&args[1..]),
+        Some("findings") => findings(&args[1..]),
         Some("version") => {
             let build = version::Build::current();
             if args[1..].iter().any(|a| a == "--short") {
@@ -306,5 +312,119 @@ fn check(args: &[String]) -> ExitCode {
         exit::FINDINGS
     } else {
         exit::CLEAN
+    }
+}
+
+/// `qed findings` — read back what `analyze --findings-db` recorded.
+///
+/// Deliberately thin. The database's contract is its schema, documented in
+/// `docs/FINDINGS_DB.md`, and the report UI is meant to read it directly
+/// rather than shell out to this. What is here is enough to answer "what
+/// changed?" from a terminal and to confirm the store is working.
+fn findings(args: &[String]) -> ExitCode {
+    let mut db_path: Option<String> = None;
+    let mut rest: Vec<&str> = Vec::new();
+    let mut at = 0;
+    while at < args.len() {
+        match args[at].as_str() {
+            "--db" => {
+                let Some(path) = args.get(at + 1) else {
+                    eprintln!("qed: `--db` needs a path");
+                    return exit::tool_error();
+                };
+                db_path = Some(path.clone());
+                at += 2;
+            }
+            other => {
+                rest.push(other);
+                at += 1;
+            }
+        }
+    }
+
+    let Some(path) = db_path else {
+        eprintln!("qed: `findings` needs `--db <path>`\n\n{USAGE}");
+        return exit::tool_error();
+    };
+    let db = match qed_findings::FindingsDb::open(&path) {
+        Ok(db) => db,
+        Err(error) => {
+            eprintln!("qed: {error}");
+            return exit::tool_error();
+        }
+    };
+
+    match rest.first().copied() {
+        Some("runs") => {
+            let Ok(runs) = db.runs() else {
+                eprintln!("qed: cannot read runs");
+                return exit::tool_error();
+            };
+            for run in runs {
+                println!(
+                    "{:>4}  {:>6} finding(s)  {:<12} {}{}",
+                    run.id,
+                    run.findings,
+                    run.tool_commit.chars().take(12).collect::<String>(),
+                    if run.incremental { "incremental" } else { "full" },
+                    if run.tool_dirty { "  (dirty tree)" } else { "" }
+                );
+            }
+            exit::CLEAN
+        }
+        Some("show") => {
+            let Some(id) = rest.get(1) else {
+                eprintln!("qed: `findings show` needs a finding id");
+                return exit::tool_error();
+            };
+            let Some(stored) = db.finding(id) else {
+                eprintln!("qed: no finding `{id}` in {path}");
+                return exit::tool_error();
+            };
+            println!("{}", serde_json::to_string_pretty(&stored).unwrap_or_default());
+            exit::CLEAN
+        }
+        Some("list") | None => {
+            let Ok(all) = db.findings() else {
+                eprintln!("qed: cannot read findings");
+                return exit::tool_error();
+            };
+            if all.is_empty() {
+                println!("No findings recorded in {path}.");
+                return exit::CLEAN;
+            }
+            for stored in &all {
+                let status = format!("{:?}", stored.status).to_lowercase();
+                let message = stored
+                    .issue
+                    .get("message")
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("");
+                println!(
+                    "{}  {:<9} seen {:>3}x  runs {}-{}  {}",
+                    stored.id,
+                    status,
+                    stored.occurrences,
+                    stored.first_seen,
+                    stored.last_seen,
+                    message
+                );
+            }
+            println!(
+                "\n{} finding(s); {} still open, {} fixed",
+                all.len(),
+                all.iter()
+                    .filter(|s| !matches!(s.status, qed_findings::Status::Fixed))
+                    .count(),
+                all.iter()
+                    .filter(|s| matches!(s.status, qed_findings::Status::Fixed))
+                    .count()
+            );
+            exit::CLEAN
+        }
+        Some(other) => {
+            eprintln!("qed: unknown subcommand `findings {other}` (runs, list, show)");
+            exit::tool_error()
+        }
     }
 }
