@@ -9,6 +9,11 @@ as a worked example, because it is the smallest checker that exercises every
 part of the framework. [Tutorial 3](03-a-checker-from-scratch.md) writes a new
 one from nothing.
 
+> For the same checker set out as a dataflow framework — the lattice, the
+> transfer functions, the equations, and a line-by-line map from each to the
+> code — see [`docs/LATTICES.md`](../docs/LATTICES.md) §9. Read it alongside
+> this page if you want the mathematics rather than the mechanics.
+
 ---
 
 ## 1. The four pieces

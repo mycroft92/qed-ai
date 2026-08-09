@@ -18,7 +18,7 @@ them, and all four are written up against this codebase already.
 |---|---|---|
 | Partial orders and lattices: `⊑ ⊔ ⊓ ⊥ ⊤` | It *is* the `AbstractDomain` trait | [`docs/LATTICES.md`](../docs/LATTICES.md) §1 |
 | **Up the order means less precise** | Every design decision follows from this | [`01-writing-a-domain.md`](01-writing-a-domain.md) §1 |
-| Gen/kill dataflow over a CFG | Liveness, reaching definitions, available expressions | [`02-writing-a-checker.md`](02-writing-a-checker.md) §5 |
+| Gen/kill dataflow over a CFG | Liveness, reaching definitions, available expressions | [`02-writing-a-checker.md`](02-writing-a-checker.md) §5, and [`docs/LATTICES.md`](../docs/LATTICES.md) §9 for the same thing written as equations |
 | Forward vs. backward; what a merge costs | Choosing a CFG view; why joins lose information | [`docs/LATTICES.md`](../docs/LATTICES.md) §4 |
 
 This is classical dataflow analysis — Dragon Book chapter 9 territory — and not

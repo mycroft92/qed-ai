@@ -396,7 +396,327 @@ lattice laws by construction, which is most of why the combinator kit exists.
 
 ---
 
-## 9. Adding a domain: the checklist
+## 9. A framework end to end: liveness
+
+Everything above is machinery. This section sets one analysis out as a dataflow
+framework in full, then says where each part of it lives in the code — because
+the gap between "I understand lattices" and "I can read `liveness.rs`" is
+exactly this correspondence.
+
+Liveness is the right example: it is the smallest analysis that uses every
+piece, and it is the checker `qed-checkers/src/liveness.rs` implements.
+
+### 9.1 The program
+
+A control-flow graph:
+
+```
+  G = (N, E, n₀, X)
+
+  N            nodes
+  E ⊆ N × N    edges
+  n₀ ∈ N       entry
+  X ⊆ N        exits
+
+  succ(n) = { m | (n,m) ∈ E }
+  pred(n) = { m | (m,n) ∈ E }
+```
+
+`Var` is the finite set of program variables.
+
+### 9.2 The specification
+
+Two program points per node: just before it, and just after it. Then
+
+```
+  v ∈ LiveIn(n)  ⟺  ∃ a path  n = m₀ → m₁ → … → m_k  such that
+
+                        v ∈ ref(m_k)                    -- it is read at the end
+                    and v ∉ def(m_i)  for all i < k     -- and not overwritten first
+```
+
+where `ref(m)` is what `m` reads and `def(m)` what it *definitely* writes.
+
+This is the specification. Everything below computes it.
+
+### 9.3 The lattice
+
+```
+  L = ( ℘(Var), ⊆, ∪, ∩, ∅, Var )
+
+  order    ⊑  =  ⊆
+  join     ⊔  =  ∪
+  bottom   ⊥  =  ∅
+  top      ⊤  =  Var
+```
+
+Complete, and of finite height `|Var|`.
+
+Join is union because liveness is a **may** property (§8): live if live along
+*some* successor path. The larger set is the weaker claim, so larger is higher
+is less precise — §1's rule, applied.
+
+### 9.4 Local functions
+
+For an instruction `i`:
+
+```
+  gen(i)  = ref(i)
+  kill(i) = def(i)
+```
+
+`kill` must be a **must**-write set. That is where §5's escape analysis enters,
+as a side condition on a single equation:
+
+```
+              ⎧ {v}   if  i = (store &v ← e)  and  v ∉ ℰ
+  kill(i)  =  ⎨
+              ⎩ ∅     otherwise
+```
+
+`ℰ` is the escaping set. A store through a computed address is a *may*-write,
+so it kills nothing; a store to a variable something else may hold a pointer to
+is observable elsewhere, so it kills nothing either.
+
+### 9.5 Transfer functions
+
+```
+  f_i : ℘(Var) → ℘(Var)
+
+  f_i(S) = ( S ∖ kill(i) ) ∪ gen(i)
+```
+
+Removal before insertion. That ordering is the whole reason `v = v + 1` keeps
+`v` live: `kill = {v}` and `gen = {v}`, so
+
+```
+  f(S) = (S ∖ {v}) ∪ {v} = S ∪ {v}
+```
+
+whereas `(S ∪ {v}) ∖ {v} = S ∖ {v}` would call the store dead.
+
+A node holds a list of instructions, and its transfer function is their
+composition **in reverse source order**:
+
+```
+  f_n = f_{i₁} ∘ f_{i₂} ∘ … ∘ f_{i_k}
+```
+
+so the state is pushed through `i_k` first. Composing per-instruction functions
+this way computes the block-level `gen`/`kill` for free; they are never formed
+separately.
+
+### 9.6 The equations
+
+```
+  LiveOut(n) = ⨆ { LiveIn(s) | s ∈ succ(n) }
+
+  LiveIn(n)  = f_n( LiveOut(n) )
+
+  LiveOut(x) = ℬ                              for every exit x ∈ X
+```
+
+`ℬ` is the boundary condition: what an observer can still read after the
+procedure returns. Globals and by-reference captures; not locals.
+
+### 9.7 Direction, formally
+
+Liveness is the **forward** framework run on the reverse graph:
+
+```
+  Gᴿ = ( N, Eᴿ, X, {n₀} )        where  Eᴿ = { (b,a) | (a,b) ∈ E }
+```
+
+Nothing about the solver changes. Only the graph does.
+
+### 9.8 That a solution exists, and which one
+
+Each `f_i` is monotone, and `L` is a complete lattice of finite height.
+Knaster–Tarski gives a least fixed point; Kleene iteration from `⊥` everywhere
+reaches it in finitely many steps. Finite height means **no widening is
+needed** — `widen` can be `join`, as §6 says.
+
+One further property, which liveness has and interval analysis does not:
+`f_i(S) = (S ∖ K) ∪ G` is *distributive* over `∪`, so
+
+```
+  f(A ∪ B) = f(A) ∪ f(B)
+```
+
+and therefore MFP = MOP: joining at merge points loses **nothing**. Liveness's
+only imprecision is that `G` admits paths the program cannot take. Contrast
+§4's `[1,1] ⊔ [3,3] = [1,3]`, which admits a value neither branch produced —
+intervals are monotone but not distributive, and that difference is where all
+of §6 comes from.
+
+### 9.9 The client property
+
+A store to `v` at instruction `i` is a **dead store** iff
+
+```
+  v ∉ LiveOut(i)
+```
+
+where `LiveOut(i)` is the live set at the point immediately after `i` in source
+order.
+
+---
+
+### 9.10 Where each part lives
+
+| Mathematics | Code |
+|---|---|
+| `Var` | `Pvar` |
+| `℘(Var)` | `FiniteSet<Pvar>` |
+| `⊑` = `⊆` | `FiniteSet::leq` → `is_subset` |
+| `⊔` = `∪` | `FiniteSet::join` → `union` |
+| `⊥` = `∅` | `FiniteSet::bottom` → `empty()` |
+| the lift of `⊥` (§9.12) | `Lifted<FiniteSet<Pvar>>`, aliased `Live` |
+| `Gᴿ` | `Backward::new(proc)` |
+| `ℬ` | `LivenessTransfer::initial` |
+| `gen(i)` | `LivenessTransfer::generate` |
+| `kill(i)` | `LivenessTransfer::killed_by_store` |
+| `ℰ` | `escaping_places(proc)` |
+| `f_i` | `LivenessTransfer::step` |
+| `f_n` | the engine's `Engine::apply` |
+| `⨆ over succ(n)` | the engine's `Engine::incoming` |
+| Kleene iteration | `fixpoint::analyze` |
+| `LiveOut(n)` | `invariants.pre(node)` |
+| `LiveIn(n)` | `invariants.post(node)` |
+| `v ∉ LiveOut(i)` | `!live.contains(pvar)` in `report_node` |
+
+### 9.11 The correspondences worth spelling out
+
+**§9.7 — the reverse graph is one constructor.**
+
+```rust
+let cfg = Backward::new(proc);
+```
+
+`Backward` *is* `Gᴿ`:
+
+```rust
+fn entries(&self)      -> self.proc.exits()          // X becomes the entry set
+fn succs(&self, node)  -> self.preds[node]           // Eᴿ
+fn preds(&self, node)  -> node.succs()
+fn instrs(&self, node) -> node.instrs.iter().rev()   // i_k first
+```
+
+That last line is why `f_n = f_{i₁} ∘ … ∘ f_{i_k}` falls out of an ordinary
+forward loop over instructions.
+
+**§9.6 — you do not write the equations.** `Engine::incoming` is
+`⨆ over succ(n)`:
+
+```rust
+for pred in self.cfg.preds(node) {      // = forward successors, under Backward
+    state = state.join(&along_edge);    // = ⊔
+}
+```
+
+and `Engine::apply` is `f_n`. Hence the correspondence that confuses everyone
+once:
+
+```
+  pre[n]  =  LiveOut(n)
+  post[n] =  LiveIn(n)
+```
+
+The names look inverted because they are the *solver's* names — before and
+after in traversal order — and the traversal runs backward.
+
+**§9.5 — `step` is the formula, written out.**
+
+```rust
+Instr::Store { lhs, rhs, .. } => {
+    if let Some(pvar) = self.killed_by_store(lhs) {
+        live = live.remove(&pvar);          // S ∖ kill(i)
+    } else {
+        live = self.generate(live, lhs);    // computed address: an extra read
+    }
+    live = self.generate(live, rhs);        // ∪ gen(i)
+}
+Instr::Load  { exp, .. }  => live = self.generate(live, exp),
+Instr::Prune { cond, .. } => live = self.generate(live, cond),
+```
+
+**§9.4 — `kill`'s two clauses are the two guards.**
+
+```rust
+fn killed_by_store(&self, lhs: &Exp) -> Option<Pvar> {
+    match lhs {
+        Exp::Lvar(pvar) if !self.escaping.contains(pvar) => Some(*pvar),
+        _ => None,
+    }
+}
+```
+
+`Exp::Lvar(_)` is "the target is a named variable, so this is a must-write".
+`!escaping` is "no alias can observe it". Everything else returns `None`, which
+is `kill(i) = ∅`. `ℰ` is computed once before the fixpoint and is a parameter of
+the framework instance, not part of the dataflow.
+
+**§9.6 — the boundary condition.**
+
+```rust
+fn initial(&self, cfg: &Self::Cfg, _entry: NodeId) -> Live {
+    let mut live = FiniteSet::empty();
+    for pvar in all_variables(cfg.procdesc()) {
+        if outlives_procedure(&pvar) {          // Global | Captured
+            live = live.insert(pvar);
+        }
+    }
+    Lifted::Value(live)
+}
+```
+
+The engine calls `initial` on each node in `cfg.entries()`, which under
+`Backward` is `X` — so it lands on the exits, which is where `ℬ` belongs.
+
+**§9.9 — the property is about an instruction, the map is about a node.** So
+`report_node` replays `f_n`, and the running `live` is exactly `LiveOut(i)` at
+the moment of the test:
+
+```rust
+let mut live = /* pre[n] = LiveOut(n) */;
+
+for instr in cfg.instrs(node) {                    // i_k, …, i₁
+    if let Instr::Store { lhs: Exp::Lvar(pvar), loc, .. } = instr
+        && !transfer.escaping.contains(pvar)
+        && !live.contains(pvar)                    // v ∉ LiveOut(i)
+    {
+        log.report(dead_store(...));
+    }
+    live = transfer.step(live, instr);             // now LiveOut(i_{j-1})
+}
+```
+
+The test precedes the `step`. After it, `live` is `LiveIn(i)` — which for a
+store never answers the question.
+
+### 9.12 The one place theory and engine disagree
+
+The mathematics says `⊥ = ∅`. The engine reserves `⊥` for **unreachable** and
+short-circuits on it:
+
+```rust
+if state.is_bottom() { break; }
+```
+
+For liveness `∅` is an ordinary reachable state — it is the state at every
+exit. So the domain is the *lift* `L⊥`, adding a fresh bottom below `∅`:
+
+```rust
+pub type Live = Lifted<FiniteSet<Pvar>>;
+```
+
+This is a constraint of this engine, not of the theory, and it is the single
+most common way to get a may-analysis silently wrong here. Recorded in full in
+[`qed-absint/bug_summaries/001`](../crates/qed-absint/bug_summaries/001-empty-set-is-not-unreachable.md).
+
+---
+
+## 10. Adding a domain: the checklist
 
 1. **State the concretization.** Write down, in a comment, what `γ(a)` is for
    your elements. Every soundness question reduces to it, and a domain whose
@@ -429,3 +749,8 @@ lattice laws by construction, which is most of why the combinator kit exists.
 - P. Cousot and R. Cousot, *Comparing the Galois Connection and
   Widening/Narrowing Approaches to Abstract Interpretation*, PLILP 1992. Why
   widening is not just a hack.
+- G. Kildall, *A Unified Approach to Global Program Optimization*, POPL 1973.
+  The distributive framework of §9.8, where MFP = MOP.
+- J. Kam and J. Ullman, *Monotone Data Flow Analysis Frameworks*, Acta
+  Informatica 1977. What is left when distributivity is dropped — which is the
+  setting every domain in §6 actually lives in.
