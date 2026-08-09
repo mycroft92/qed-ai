@@ -118,10 +118,16 @@ pub fn live_in(proc: &Procdesc) -> Option<HashMap<NodeId, Live>> {
     if !invariants.converged() {
         return None;
     }
+
+    // `post`, not `pre`. The engine names states by *traversal* order, and this
+    // traversal runs backward, so `pre[n]` is the state after `n` in source
+    // order — `LiveOut(n)` — and `post[n]` is `LiveIn(n)`. Reading `pre` here
+    // and calling it "live in" gives every caller the answer to a question it
+    // did not ask, and does so silently. See `docs/LATTICES.md` §9.10.
     Some(
-        invariants
-            .iter()
-            .map(|(id, state)| (id, state.clone()))
+        cfg.nodes()
+            .into_iter()
+            .filter_map(|node| invariants.post(node).map(|state| (node, state.clone())))
             .collect(),
     )
 }
@@ -184,21 +190,50 @@ impl<C> LivenessTransfer<C> {
                     live = live.remove(&pvar);
                 } else {
                     // A computed address: the expression itself is a read.
+                    // The *target* is written, not read, so no alias read here
+                    // — and since we cannot say which variable it writes, it
+                    // kills nothing either.
                     live = self.generate(live, lhs);
                 }
                 live = self.generate(live, rhs);
             }
-            Instr::Load { exp, .. } => live = self.generate(live, exp),
+            Instr::Load { exp, .. } => {
+                live = self.generate(live, exp);
+                if !matches!(exp, Exp::Lvar(_)) {
+                    live = self.alias_read(live);
+                }
+            }
             Instr::Prune { cond, .. } => live = self.generate(live, cond),
-            Instr::Call {
-                callee, args, ..
-            } => {
+            Instr::Call { callee, args, .. } => {
                 live = self.generate(live, callee);
                 for (arg, _) in args {
                     live = self.generate(live, arg);
                 }
+                // A callee can read anything it can reach.
+                live = self.alias_read(live);
             }
             Instr::Metadata { md, .. } => live = self.step_metadata(live, md),
+        }
+        live
+    }
+
+    /// An instruction that may read through a pointer reads **every** variable
+    /// whose address has escaped.
+    ///
+    /// This is what makes the analysis sound rather than the reporting rule.
+    /// A read through an alias mentions no variable at all — `%n1 = load %n0`
+    /// names only a temporary — so without this the `gen` set is strictly
+    /// smaller than the set of variables actually read, the computed live set
+    /// is too small, and any client that reports on "not live" over-reports.
+    ///
+    /// It is blunt: an escaped variable becomes live at nearly every
+    /// instruction. That is honest, because the analysis genuinely does not
+    /// know which one a pointer refers to. Narrowing it means a points-to
+    /// analysis, which is a different (and much larger) piece of work.
+    fn alias_read(&self, live: FiniteSet<Pvar>) -> FiniteSet<Pvar> {
+        let mut live = live;
+        for pvar in &self.escaping {
+            live = live.insert(*pvar);
         }
         live
     }
@@ -230,9 +265,16 @@ impl<C> LivenessTransfer<C> {
     /// Only a store *directly* to `Lvar(p)` kills `p`. A store through a
     /// pointer, or into a field or element, may alias anything and kills
     /// nothing — liveness has no alias information and must not pretend to.
+    ///
+    /// An escaping variable **is** killed here, and that is deliberate. The
+    /// store genuinely overwrites it, so `kill = def` holds whether or not
+    /// something else holds its address; suppressing the kill would only make
+    /// the live set larger than the facts support. Aliasing is accounted for
+    /// on the read side, by [`alias_read`](Self::alias_read), which is where
+    /// the missing information actually is.
     fn killed_by_store(&self, lhs: &Exp) -> Option<Pvar> {
         match lhs {
-            Exp::Lvar(pvar) if !self.escaping.contains(pvar) => Some(*pvar),
+            Exp::Lvar(pvar) => Some(*pvar),
             _ => None,
         }
     }
@@ -271,6 +313,13 @@ fn report_node<C: ProcCfg>(
     let mut live = live.clone();
 
     for instr in cfg.instrs(node) {
+        // The escape test here is about *noise*, not soundness. Since
+        // `alias_read` genuinely accounts for reads through a pointer, an
+        // escaped variable that this analysis calls dead really is dead on
+        // every path it can see. But "you took its address, passed it
+        // somewhere, and the last write is redundant" is a claim that rests
+        // on a callee not having stashed the pointer, and reporting it is the
+        // kind of finding readers argue with. So it stays suppressed.
         if let Instr::Store { lhs, loc, .. } = instr
             && let Exp::Lvar(pvar) = lhs
             && !transfer.escaping.contains(pvar)

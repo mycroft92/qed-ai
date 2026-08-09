@@ -323,3 +323,100 @@ define f() : void !1:1 {
     assert_eq!(issue.trace[0].loc.line, 2);
     assert_eq!(issue.trace[1].loc.line, 3);
 }
+
+#[test]
+fn a_store_read_back_through_an_alias_is_live() {
+    // int x; int *p = &x; x = 5; return *p;
+    //
+    // The read of `x` happens at `load %n1`, which mentions no variable at
+    // all — so `gen` sees nothing, and a naive analysis calls the store dead.
+    // `alias_read` is what makes the analysis itself get this right, rather
+    // than the reporting rule papering over it.
+    let found = dead_stores(
+        r#"
+.language = c
+define f() : i32 !1:1 {
+  local &x : i32;
+  local &p : *i32;
+
+  #entry [start]:
+    var_begin &x : i32 !2:7
+    var_begin &p : *i32 !3:8
+    store &p <- &x : *i32 !3:12
+    store &x <- 5 : i32 !4:5
+    %n0 = load &p : *i32 !5:11
+    %n1 = load %n0 : i32 !5:10
+    ret %n1
+}
+"#,
+    );
+    assert!(found.is_empty(), "unexpected findings: {found:?}");
+}
+
+#[test]
+fn an_escaping_variable_is_still_killed_by_a_direct_store() {
+    // `p = 1` overwrites the caller's argument before `g` can observe it, so
+    // the *parameter* is genuinely unused. Liveness must say so: a direct
+    // store kills even when the address escapes, because the store really does
+    // overwrite the variable. Suppressing that kill would make `live_in`
+    // useless to the checkers built on it.
+    let module = qed_textual::parse_module(
+        r#"
+.language = c
+declare g(&p0 : *i32) : void !1:1
+define f(&p : i32) : void !2:1 {
+  #entry [start]:
+    store &p <- 1 : i32 !3:5
+    call g(&p : *i32) : void !4:5
+    ret
+}
+"#,
+    )
+    .unwrap();
+
+    let proc = &module.procedures[0];
+    let live = qed_checkers::liveness::live_in(proc).expect("liveness converges");
+
+    let at_entry = live.get(&proc.start()).expect("the entry node is reachable");
+    let qed_absint::combinators::Lifted::Value(set) = at_entry else {
+        panic!("the entry state should be reachable, not bottom");
+    };
+
+    let p = qed_ir::Pvar::formal(qed_ir::Symbol::from("p"));
+    assert!(
+        !set.contains(&p),
+        "`p` is overwritten before any read, so the incoming argument is dead"
+    );
+}
+
+#[test]
+fn an_escaping_variable_read_later_stays_live() {
+    // The companion to the test above: same shape, but the store comes after
+    // the call rather than before it, so the escaped read does keep it live.
+    let module = qed_textual::parse_module(
+        r#"
+.language = c
+declare g(&p0 : *i32) : void !1:1
+define f(&p : i32) : void !2:1 {
+  #entry [start]:
+    call g(&p : *i32) : void !3:5
+    ret
+}
+"#,
+    )
+    .unwrap();
+
+    let proc = &module.procedures[0];
+    let live = qed_checkers::liveness::live_in(proc).expect("liveness converges");
+
+    let at_entry = live.get(&proc.start()).expect("the entry node is reachable");
+    let qed_absint::combinators::Lifted::Value(set) = at_entry else {
+        panic!("the entry state should be reachable, not bottom");
+    };
+
+    let p = qed_ir::Pvar::formal(qed_ir::Symbol::from("p"));
+    assert!(
+        set.contains(&p),
+        "`g` may read `p` through the pointer, so it is live on entry"
+    );
+}

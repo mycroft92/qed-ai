@@ -465,18 +465,33 @@ For an instruction `i`:
   kill(i) = def(i)
 ```
 
-`kill` must be a **must**-write set. That is where §5's escape analysis enters,
-as a side condition on a single equation:
+`kill` must be a **must**-write set:
 
 ```
-              ⎧ {v}   if  i = (store &v ← e)  and  v ∉ ℰ
+              ⎧ {v}   if  i = (store &v ← e)
   kill(i)  =  ⎨
               ⎩ ∅     otherwise
 ```
 
-`ℰ` is the escaping set. A store through a computed address is a *may*-write,
-so it kills nothing; a store to a variable something else may hold a pointer to
-is observable elsewhere, so it kills nothing either.
+A store through a computed address is a *may*-write, so it kills nothing. A
+store *to a named variable* always kills it — whether or not something else
+holds its address, the store really does overwrite it.
+
+Aliasing enters on the **read** side instead, because that is where the missing
+information is. A read through a pointer names no variable at all, so `ref`
+must be widened rather than `def` narrowed:
+
+```
+  ref(i)  ⊇  ℰ      whenever i can read through a pointer
+                    (an indirect load, or any call)
+```
+
+where `ℰ` is §5's escaping set. Without this, `gen ⊊ ref` for escaped
+variables, the computed live set is too small, and every client that reports on
+"not live" over-reports. Putting the correction in `kill` instead does not
+work: suppressing a kill only grows the live set, and never puts back a
+variable that was never genned. See
+[`qed-checkers/bug_summaries/001`](../crates/qed-checkers/bug_summaries/001-escape-suppression-was-in-the-wrong-place.md).
 
 ### 9.5 Transfer functions
 
@@ -574,7 +589,7 @@ order.
 | the lift of `⊥` (§9.12) | `Lifted<FiniteSet<Pvar>>`, aliased `Live` |
 | `Gᴿ` | `Backward::new(proc)` |
 | `ℬ` | `LivenessTransfer::initial` |
-| `gen(i)` | `LivenessTransfer::generate` |
+| `gen(i)` | `LivenessTransfer::generate`, plus `alias_read` for the `ℰ` part |
 | `kill(i)` | `LivenessTransfer::killed_by_store` |
 | `ℰ` | `escaping_places(proc)` |
 | `f_i` | `LivenessTransfer::step` |

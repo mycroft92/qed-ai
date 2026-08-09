@@ -89,9 +89,10 @@ impl Checker for UnusedParam {
         // reads before writing — which for a formal means "the caller's
         // argument is actually used".
         //
-        // `Procdesc::start()` is the forward entry node. In a backward
-        // analysis that node is the *last* one visited, and `pre(start)` is
-        // the answer accumulated from every path.
+        // `live_in` is keyed by node and holds `LiveIn(n)`, so the entry
+        // node's entry is the answer. Note it is built from the engine's
+        // `post` map, not `pre`: this traversal runs backward, so `pre[n]` is
+        // the state *after* `n` in source order. See `docs/LATTICES.md` §9.10.
         let Some(Lifted::Value(live_at_entry)) = live.get(&proc.start()) else {
             return;
         };
