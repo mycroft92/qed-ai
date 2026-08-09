@@ -13,6 +13,7 @@ use crate::transfer::TransferFunctions;
 use crate::wto::{Wto, WtoComponent};
 use qed_ir::NodeId;
 use std::collections::{HashMap, HashSet};
+use tracing::{Level, debug, debug_span, enabled, trace, warn};
 
 /// Knobs on the iteration strategy. The defaults are reasonable; the one worth
 /// tuning per analysis is [`widening_delay`](Config::widening_delay).
@@ -110,8 +111,28 @@ pub fn run<T: TransferFunctions>(
          set HANDLES_NODE_PARAMS and override exec_edge"
     );
 
+    let span = debug_span!(
+        "fixpoint",
+        procedure = %cfg.procdesc().name(),
+        direction = ?cfg.direction(),
+    );
+    let _entered = span.enter();
+
     let entries = cfg.entries();
     let wto = Wto::build(&entries, |node| cfg.succs(node));
+
+    debug!(
+        nodes = cfg.procdesc().nodes().len(),
+        entries = entries.len(),
+        components = wto.components().len(),
+        widening_delay = config.widening_delay,
+        narrowing_steps = config.narrowing_steps,
+        "starting"
+    );
+    // The WTO is the whole iteration strategy in one value: where the loops
+    // are, hence where widening happens. When an analysis is slow or imprecise
+    // this is the first thing to look at, so it is logged in full.
+    trace!(wto = %wto, "weak topological order");
 
     let mut engine = Engine {
         transfer,
@@ -124,6 +145,24 @@ pub fn run<T: TransferFunctions>(
     };
     for component in wto.components() {
         engine.process(component);
+    }
+
+    let reachable = engine
+        .pre
+        .values()
+        .filter(|state| !state.is_bottom())
+        .count();
+    if engine.non_convergent.is_empty() {
+        debug!(reachable, visited = engine.pre.len(), "converged");
+    } else {
+        // Not a checker's problem to discover later: every value in this map is
+        // a guess, and the analysis as a whole is invalid.
+        warn!(
+            procedure = %cfg.procdesc().name(),
+            heads = ?engine.non_convergent,
+            max_iterations = config.max_iterations,
+            "did not converge: a domain's widen failed to force termination"
+        );
     }
 
     InvariantMap {
@@ -183,20 +222,50 @@ impl<T: TransferFunctions> Engine<'_, T> {
         let mut state = self.state_of(&self.pre, node);
         let backward = self.cfg.direction() == Direction::Backward;
 
+        // The per-instruction dump. This is the level at which a wrong answer
+        // becomes diagnosable — without it, a transfer function that drops a
+        // fact is indistinguishable from a domain that joins too eagerly.
+        // `tracing` skips the field entirely when the level is off, so the
+        // `Debug` formatting below costs a branch on the hot path.
+        let dump = enabled!(Level::TRACE);
+        let span = debug_span!("node", node = %node);
+        let _entered = span.enter();
+
+        if dump {
+            trace!(state = ?state, "pre");
+        }
         if backward {
             state = self.transfer.exec_terminator(state, self.cfg, node);
+            if dump {
+                trace!(state = ?state, "after terminator (backward)");
+            }
         }
         for (index, instr) in self.cfg.instrs(node).into_iter().enumerate() {
             // A bottom state means the path is refuted — usually by a `prune`.
             // Nothing after it can execute, so stop rather than pushing bottom
             // through the rest of the block.
             if state.is_bottom() {
+                if dump {
+                    trace!(at = index, "refuted; skipping the rest of the node");
+                }
                 break;
             }
             state = self.transfer.exec_instr(state, self.cfg, node, index, instr);
+            if dump {
+                // `Debug`, not `Display`: rendering an instruction as source
+                // is `qed-textual`'s job, and pulling a printer crate into the
+                // engine to prettify a log line is the wrong trade.
+                trace!(at = index, instr = ?instr, state = ?state, "exec");
+            }
         }
         if !backward && !state.is_bottom() {
             state = self.transfer.exec_terminator(state, self.cfg, node);
+            if dump {
+                trace!(state = ?state, "after terminator");
+            }
+        }
+        if dump {
+            trace!(state = ?state, "post");
         }
         self.post.insert(node, state);
     }
@@ -209,6 +278,9 @@ impl<T: TransferFunctions> Engine<'_, T> {
 
     /// Iterate a loop until its head stops growing, then descend.
     fn stabilize(&mut self, head: NodeId, body: &[WtoComponent]) {
+        let span = debug_span!("component", head = %head, body = body.len());
+        let _entered = span.enter();
+
         let mut iters = 0u32;
 
         // Ascending phase: join for `widening_delay` iterations, then widen.
@@ -218,17 +290,38 @@ impl<T: TransferFunctions> Engine<'_, T> {
             let previous = self.state_of(&self.pre, head);
             let candidate = previous.join(&incoming);
 
-            let next = if iters <= self.config.widening_delay {
-                candidate
-            } else {
+            let widened = iters > self.config.widening_delay;
+            let next = if widened {
                 T::Domain::widen(&previous, &candidate, iters)
+            } else {
+                candidate
             };
+
+            // Which iteration first widened, and what it threw away, is the
+            // first question asked of any imprecise loop invariant.
+            if enabled!(Level::TRACE) {
+                trace!(
+                    iteration = iters,
+                    widened,
+                    previous = ?previous,
+                    next = ?next,
+                    "ascending"
+                );
+            } else {
+                debug!(iteration = iters, widened, "ascending");
+            }
 
             // Nothing new: the head is stable, and so is everything under it.
             if next.leq(&previous) {
+                debug!(iterations = iters, "head stabilized");
                 break;
             }
             if iters >= self.config.max_iterations {
+                warn!(
+                    head = %head,
+                    iterations = iters,
+                    "hit max_iterations without stabilizing"
+                );
                 self.non_convergent.push(head);
                 break;
             }
@@ -243,12 +336,18 @@ impl<T: TransferFunctions> Engine<'_, T> {
         // Descending phase: the loop's exit condition often pins down a bound
         // that widening threw away. Bounded, because narrowing need not
         // terminate by itself.
-        for _ in 0..self.config.narrowing_steps {
+        for step in 0..self.config.narrowing_steps {
             let incoming = self.incoming(head);
             let previous = self.state_of(&self.pre, head);
             let narrowed = T::Domain::narrow(&previous, &incoming);
             if previous.leq(&narrowed) {
+                debug!(steps = step, "narrowing recovered nothing further");
                 break; // no improvement to be had
+            }
+            if enabled!(Level::TRACE) {
+                trace!(step, previous = ?previous, narrowed = ?narrowed, "descending");
+            } else {
+                debug!(step, "descending");
             }
             self.pre.insert(head, narrowed);
             self.apply(head);

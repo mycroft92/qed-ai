@@ -1,0 +1,20 @@
+[package]
+name = "qed-checkers"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "One module per checker."
+
+[dependencies]
+qed-ir.workspace = true
+qed-absint.workspace = true
+qed-report.workspace = true
+qed-summaries.workspace = true
+serde.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+qed-textual.workspace = true
+qed-summaries.workspace = true

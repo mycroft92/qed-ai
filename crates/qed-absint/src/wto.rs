@@ -22,6 +22,7 @@
 use qed_ir::NodeId;
 use std::collections::HashMap;
 use std::collections::VecDeque;
+use std::fmt;
 
 /// One element of a weak topological ordering.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -69,6 +70,39 @@ impl WtoComponent {
 #[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Wto {
     components: Vec<WtoComponent>,
+}
+
+/// Bourdoncle's own notation: nodes in order, components parenthesized with
+/// their head first, nesting shown by nesting. `#0 (#1 #2 (#3 #4)) #5` is a
+/// loop headed at `#1` containing a loop headed at `#3`.
+///
+/// This is what gets logged when an analysis is slow or imprecise, so it is
+/// worth being readable rather than `Debug`-shaped.
+impl fmt::Display for Wto {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (at, component) in self.components.iter().enumerate() {
+            if at > 0 {
+                f.write_str(" ")?;
+            }
+            write!(f, "{component}")?;
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for WtoComponent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WtoComponent::Node(id) => write!(f, "{id}"),
+            WtoComponent::Component { head, body } => {
+                write!(f, "({head}")?;
+                for component in body {
+                    write!(f, " {component}")?;
+                }
+                f.write_str(")")
+            }
+        }
+    }
 }
 
 impl Wto {

@@ -1,0 +1,517 @@
+//! `qed analyze` — run checkers over IR and report what they find.
+//!
+//! The input is always a *spec*, even when the user named loose files: a
+//! single-file invocation synthesizes one with one compile unit and one
+//! artifact called `default`. That is the whole of single-file mode, and it is
+//! what keeps `--spec` from being a second implementation. See
+//! [`docs/CLI.md`](../../../docs/CLI.md) §1.
+
+use crate::exit;
+use crate::version::Build;
+use qed_checkers::{REGISTRY, Registered};
+use qed_ir::Module;
+use qed_report::ToolInfo;
+use qed_summaries::SummaryStore;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use tracing::{error, info, info_span, warn};
+
+/// One thing to analyze. Today always a `.qed` file; once a real spec exists
+/// this carries the compile-unit id and artifact membership too.
+struct Unit {
+    path: PathBuf,
+    artifact: String,
+}
+
+/// A synthesized spec. The real one is parsed from JSON and is not built yet.
+struct Spec {
+    units: Vec<Unit>,
+}
+
+impl Spec {
+    /// The degenerate spec: every named file is its own compile unit, and all
+    /// of them belong to one artifact.
+    fn synthesize(paths: &[&str]) -> Spec {
+        Spec {
+            units: paths
+                .iter()
+                .map(|path| Unit {
+                    path: PathBuf::from(path),
+                    artifact: qed_report::DEFAULT_ARTIFACT.to_string(),
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Options {
+    format: Format,
+    out: Option<PathBuf>,
+    only: Option<Vec<String>>,
+    disabled: Vec<String>,
+    /// Analyze independent components one at a time. Findings are identical
+    /// either way — only the execution order changes — but a deterministic
+    /// order is occasionally what a debugging session needs.
+    sequential: bool,
+    jobs: Option<usize>,
+    /// Where the summary cache lives. Given, the run is incremental against
+    /// whatever it holds; absent, nothing is persisted.
+    cache: Option<PathBuf>,
+    /// Ignore what the cache holds and analyze everything, then rewrite it.
+    /// The nightly full build.
+    rebuild: bool,
+    /// Fail rather than silently doing a full analysis when the cache turns
+    /// out to be empty. Without this a cache miss inside a PR job becomes a
+    /// forty-minute run, which is how people end up switching the check off.
+    require_warm: bool,
+}
+
+/// Translate the CLI's options into the driver's.
+fn driver_config(options: &Options) -> qed_driver::Config {
+    qed_driver::Config {
+        parallel: !options.sequential,
+        ..qed_driver::Config::default()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+enum Format {
+    #[default]
+    Text,
+    Json,
+}
+
+pub fn run(args: &[String]) -> ExitCode {
+    let mut options = Options::default();
+    let mut paths: Vec<&str> = Vec::new();
+    let mut at = 0;
+
+    while at < args.len() {
+        let arg = args[at].as_str();
+        let value = |name: &str| -> Option<String> {
+            let next = args.get(at + 1).cloned();
+            if next.is_none() {
+                error!(option = name, "missing value");
+                eprintln!("qed: `{name}` needs a value");
+            }
+            next
+        };
+        match arg {
+            "--format" => {
+                let Some(text) = value("--format") else {
+                    return exit::tool_error();
+                };
+                options.format = match text.as_str() {
+                    "text" => Format::Text,
+                    "json" => Format::Json,
+                    other => {
+                        error!(format = other, "unknown output format");
+                        eprintln!("qed: unknown format `{other}` (text, json)");
+                        return exit::tool_error();
+                    }
+                };
+                at += 1;
+            }
+            "--out" => {
+                let Some(path) = value("--out") else {
+                    return exit::tool_error();
+                };
+                options.out = Some(PathBuf::from(path));
+                at += 1;
+            }
+            "--checkers" => {
+                let Some(list) = value("--checkers") else {
+                    return exit::tool_error();
+                };
+                options.only = Some(list.split(',').map(|s| s.trim().to_string()).collect());
+                at += 1;
+            }
+            "--disable" => {
+                let Some(list) = value("--disable") else {
+                    return exit::tool_error();
+                };
+                options.disabled = list.split(',').map(|s| s.trim().to_string()).collect();
+                at += 1;
+            }
+            "--sequential" => options.sequential = true,
+            "--rebuild" => options.rebuild = true,
+            "--require-warm" => options.require_warm = true,
+            "--cache" => {
+                let Some(path) = value("--cache") else {
+                    return exit::tool_error();
+                };
+                options.cache = Some(PathBuf::from(path));
+                at += 1;
+            }
+            "--jobs" => {
+                let Some(text) = value("--jobs") else {
+                    return exit::tool_error();
+                };
+                match text.parse::<usize>() {
+                    Ok(jobs) if jobs > 0 => options.jobs = Some(jobs),
+                    _ => {
+                        error!(jobs = %text, "invalid job count");
+                        eprintln!("qed: `--jobs` needs a positive number");
+                        return exit::tool_error();
+                    }
+                }
+                at += 1;
+            }
+            "--spec" => {
+                // The parser and the schema are the next piece of work; the
+                // synthesized path already exercises the same `Spec` type.
+                error!("--spec is not implemented yet");
+                eprintln!("qed: --spec is not implemented yet; pass .qed files directly");
+                return exit::tool_error();
+            }
+            other if other.starts_with('-') => {
+                error!(option = other, "unknown option");
+                eprintln!("qed: unknown option `{other}`");
+                return exit::tool_error();
+            }
+            other => paths.push(other),
+        }
+        at += 1;
+    }
+
+    if paths.is_empty() {
+        error!("no input files");
+        eprintln!("qed: nothing to analyze");
+        return exit::tool_error();
+    }
+
+    let Some(checkers) = select(&options) else {
+        return exit::tool_error();
+    };
+
+    // Set once, globally, before any parallel work starts. A failure here just
+    // means rayon was already configured, which is not worth failing over.
+    if let Some(jobs) = options.jobs
+        && let Err(error) = rayon::ThreadPoolBuilder::new()
+            .num_threads(jobs)
+            .build_global()
+    {
+        warn!(%error, "could not set the thread count; using the default");
+    }
+
+    let spec = Spec::synthesize(&paths);
+
+    let span = info_span!("analyze", units = spec.units.len(), checkers = checkers.len());
+    let _entered = span.enter();
+    info!(
+        units = spec.units.len(),
+        checkers = ?checkers.iter().map(|c| c.name).collect::<Vec<_>>(),
+        "starting"
+    );
+
+    // Every unit is loaded before anything is analyzed: the call graph spans
+    // them, and scheduling callees-first is not possible one file at a time.
+    let mut modules = Vec::new();
+    let mut tool_error = false;
+    for unit in &spec.units {
+        let span = info_span!("unit", path = %unit.path.display(), artifact = unit.artifact);
+        let _entered = span.enter();
+
+        match load(&unit.path) {
+            Some(module) => modules.push(module),
+            None => tool_error = true,
+        }
+    }
+
+    // Which file each procedure came from, so findings can be anchored back to
+    // source once the driver has finished mixing modules together.
+    let mut source_of: HashMap<String, qed_ir::Symbol> = HashMap::new();
+    for module in &modules {
+        if let Some(file) = module.source_file {
+            for proc in &module.procedures {
+                source_of.insert(proc.name().to_string(), file);
+            }
+        }
+    }
+
+    let borrowed: Vec<&Module> = modules.iter().collect();
+    let summaries = SummaryStore::new();
+    let run_checkers = |ctx: &qed_driver::AnalysisCtx<'_>, log: &mut qed_report::IssueLog| {
+        for checker in &checkers {
+            (checker.run)(ctx.proc, ctx.summaries, log);
+        }
+    };
+
+    let outcome = match open_cache(&options) {
+        Err(code) => return code,
+        // Incremental: analyze what changed and whatever its summaries reach.
+        Ok(Some(cache)) if !options.rebuild => {
+            let result = qed_driver::incremental::run(
+                &borrowed,
+                &summaries,
+                &cache,
+                persistence(&checkers),
+                driver_config(&options),
+                run_checkers,
+            );
+            info!(
+                changed = result.changed,
+                affected = result.affected,
+                reused = result.reused,
+                evicted = result.evicted,
+                "incremental"
+            );
+            eprintln!(
+                "qed: analyzed {} procedure(s) ({} changed, {} affected), reused {} from cache",
+                result.analyzed(),
+                result.changed,
+                result.affected,
+                result.reused
+            );
+            result.outcome
+        }
+        // Full run. With a cache, everything is written back so the next
+        // incremental run has something to work from.
+        Ok(cache) => {
+            let outcome =
+                qed_driver::run(&borrowed, &summaries, driver_config(&options), run_checkers);
+            if let Some(cache) = &cache {
+                seed_cache(cache, &borrowed, &summaries, &checkers);
+            }
+            outcome
+        }
+    };
+
+    if !outcome.converged() {
+        warn!(
+            components = outcome.non_convergent.len(),
+            "some summaries did not stabilize; findings resting on them are guesses"
+        );
+    }
+    info!(
+        analyzed = outcome.procedures_analyzed,
+        waves = outcome.waves,
+        max_parallelism = outcome.max_parallelism,
+        "scheduling finished"
+    );
+
+    let mut log = outcome.log;
+    log.anchor_by(|issue| source_of.get(&issue.procedure.to_string()).copied());
+
+    let tool = ToolInfo {
+        name: "qed",
+        version: crate::version::VERSION,
+        commit: Build::current().commit,
+        dirty: Build::current().dirty,
+    };
+    // Findings are rendered against the original source, so a reader can
+    // verify and fix one without knowing that an IR exists.
+    let mut sources = qed_report::SourceMap::new();
+    let rendered = match options.format {
+        Format::Text => qed_report::text_with_source(&log, &tool, &mut sources),
+        Format::Json => qed_report::json_with_source(&log, &tool, &mut sources),
+    };
+
+    match &options.out {
+        Some(path) => {
+            if let Err(error) = std::fs::write(path, &rendered) {
+                error!(%error, path = %path.display(), "cannot write report");
+                eprintln!("qed: cannot write `{}`: {error}", path.display());
+                return exit::tool_error();
+            }
+            info!(path = %path.display(), "report written");
+        }
+        None => print!("{rendered}"),
+    }
+
+    info!(
+        findings = log.len(),
+        deduplicated = log.deduplicated(),
+        "finished"
+    );
+
+    if tool_error {
+        exit::tool_error()
+    } else if log.is_empty() {
+        exit::CLEAN
+    } else {
+        exit::FINDINGS
+    }
+}
+
+/// Which checkers to run, honouring `--checkers` and `--disable`.
+fn select(options: &Options) -> Option<Vec<&'static Registered>> {
+    let mut chosen: Vec<&'static Registered> = match &options.only {
+        Some(names) => {
+            let mut out = Vec::new();
+            for name in names {
+                match qed_checkers::find(name) {
+                    Some(checker) => out.push(checker),
+                    None => {
+                        error!(checker = %name, "unknown checker");
+                        eprintln!(
+                            "qed: unknown checker `{name}` (known: {})",
+                            REGISTRY
+                                .iter()
+                                .map(|c| c.name)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        );
+                        return None;
+                    }
+                }
+            }
+            out
+        }
+        None => qed_checkers::defaults(),
+    };
+    chosen.retain(|checker| !options.disabled.iter().any(|name| name == checker.name));
+    Some(chosen)
+}
+
+fn load(path: &std::path::Path) -> Option<Module> {
+    let source = match std::fs::read_to_string(path) {
+        Ok(source) => source,
+        Err(error) => {
+            error!(%error, "cannot read");
+            eprintln!("qed: {}: {error}", path.display());
+            return None;
+        }
+    };
+    let module = match qed_textual::parse_module(&source) {
+        Ok(module) => module,
+        Err(error) => {
+            error!(%error, "parse failed");
+            eprintln!("{}:{error}", path.display());
+            return None;
+        }
+    };
+
+    // Analyzing ill-formed IR is meaningless, so it is refused rather than
+    // attempted. Warnings are analyzable by definition and pass through.
+    let errors: Vec<qed_ir::Diagnostic> = qed_ir::validate(&module)
+        .into_iter()
+        .filter(|d| d.severity == qed_ir::Severity::Error)
+        .collect();
+    if !errors.is_empty() {
+        for diagnostic in &errors {
+            error!("{diagnostic}");
+            eprintln!("{}: {diagnostic}", path.display());
+        }
+        return None;
+    }
+
+    info!(
+        procedures = module.procedures.len(),
+        language = %module.language,
+        "loaded"
+    );
+    Some(module)
+}
+
+/// Open the cache named by `--cache`, if any.
+///
+/// A cache that cannot be opened is a tool error rather than a silent fall
+/// back to a full run: on CI the difference between "fast" and "forty minutes"
+/// should never be invisible.
+fn open_cache(options: &Options) -> Result<Option<qed_summaries::Cache>, ExitCode> {
+    let Some(path) = &options.cache else {
+        if options.require_warm {
+            error!("--require-warm needs --cache");
+            eprintln!("qed: `--require-warm` needs `--cache <path>`");
+            return Err(exit::tool_error());
+        }
+        return Ok(None);
+    };
+
+    let build = Build::current();
+    let root = std::env::current_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_default();
+
+    match qed_summaries::Cache::open(path, build.commit, root) {
+        Ok(cache) => {
+            if options.require_warm && cache.is_empty() {
+                error!(path = %path.display(), "cache is empty");
+                eprintln!(
+                    "qed: `--require-warm` was given but `{}` holds nothing{}",
+                    path.display(),
+                    match cache.discarded() {
+                        Some(reason) => format!(" ({reason})"),
+                        None => String::new(),
+                    }
+                );
+                return Err(exit::tool_error());
+            }
+            Ok(Some(cache))
+        }
+        Err(error) => {
+            error!(%error, path = %path.display(), "cannot open cache");
+            eprintln!("qed: cannot open cache `{}`: {error}", path.display());
+            Err(exit::tool_error())
+        }
+    }
+}
+
+/// The registry's typed cache hooks, handed to the driver so it can persist
+/// summaries without knowing a single summary type.
+fn persistence(checkers: &[&'static Registered]) -> qed_driver::Persistence {
+    // The driver takes plain function pointers, so the set of checkers has to
+    // be reachable without a closure environment. Every checker in the
+    // registry participates; `--checkers` narrows what *runs*, not what a
+    // cached summary is keyed under, because a summary written by a checker
+    // that did not run this time is still that checker's.
+    fn warm_all(
+        cache: &qed_summaries::Cache,
+        store: &SummaryStore,
+        proc: &qed_summaries::ProcId,
+        hashes: qed_summaries::Hashes,
+    ) -> bool {
+        let mut any = false;
+        for checker in qed_checkers::REGISTRY {
+            any |= (checker.warm)(cache, store, proc, hashes);
+        }
+        any
+    }
+    fn flush_all(
+        cache: &qed_summaries::Cache,
+        store: &SummaryStore,
+        proc: &qed_summaries::ProcId,
+    ) -> bool {
+        let mut changed = false;
+        for checker in qed_checkers::REGISTRY {
+            changed |= (checker.flush)(cache, store, proc);
+        }
+        changed
+    }
+    let _ = checkers;
+    qed_driver::Persistence {
+        warm: warm_all,
+        flush: flush_all,
+    }
+}
+
+/// After a full run, record every procedure's hashes and summaries so the next
+/// incremental run has a baseline.
+fn seed_cache(
+    cache: &qed_summaries::Cache,
+    modules: &[&Module],
+    summaries: &SummaryStore,
+    checkers: &[&'static Registered],
+) {
+    let _ = checkers;
+    let mut written = 0usize;
+    for module in modules {
+        for proc in &module.procedures {
+            if !proc.attrs.is_defined {
+                continue;
+            }
+            let id = qed_summaries::ProcId::of(proc.name());
+            for checker in qed_checkers::REGISTRY {
+                let _ = (checker.flush)(cache, summaries, &id);
+            }
+            if let Err(error) = cache.record_hashes(&id, qed_summaries::hashes(proc)) {
+                warn!(%error, procedure = %proc.name(), "could not record hashes");
+            }
+            written += 1;
+        }
+    }
+    info!(procedures = written, "cache written");
+}

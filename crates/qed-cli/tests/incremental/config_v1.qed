@@ -1,0 +1,7 @@
+.language = c
+.source = "config.c"
+
+define get_config() : *i32 !3:6 {
+  #entry [start]:
+    ret null
+}

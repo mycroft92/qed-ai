@@ -1,0 +1,16 @@
+.language = c
+.source = "reader.c"
+
+declare get_config() : *i32 !1:6
+
+define read_setting() : i32 !5:5 {
+  local &p : *i32;
+
+  #entry [start]:
+    var_begin &p : *i32 !6:8
+    %n0 = call get_config() : *i32 !6:14
+    store &p <- %n0 : *i32 !6:8
+    %n1 = load &p : *i32 !7:11
+    %n2 = load %n1 : i32 !7:10
+    ret %n2
+}

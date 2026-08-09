@@ -1,0 +1,18 @@
+[package]
+name = "qed-driver"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "Call graph, SCC condensation, and parallel scheduling of whole-program analysis."
+
+[dependencies]
+qed-ir.workspace = true
+qed-report.workspace = true
+qed-summaries.workspace = true
+rayon.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+qed-textual.workspace = true

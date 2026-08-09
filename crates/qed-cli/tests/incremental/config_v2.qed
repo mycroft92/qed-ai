@@ -1,0 +1,11 @@
+.language = c
+.source = "config.c"
+
+define get_config() : *i32 !3:6 {
+  local &fallback : i32;
+
+  #entry [start]:
+    var_begin &fallback : i32 !4:7
+    store &fallback <- 0 : i32 !4:20
+    ret &fallback
+}

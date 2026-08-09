@@ -1,0 +1,13 @@
+.language = c
+.source = "util.c"
+
+define clamp(&n : i32) : i32 !3:5 {
+  local &out : i32;
+
+  #entry [start]:
+    var_begin &out : i32 !4:7
+    %n0 = load &n : i32 !4:15
+    store &out <- %n0 : i32 !4:15
+    %n1 = load &out : i32 !5:10
+    ret %n1
+}

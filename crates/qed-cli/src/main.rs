@@ -1,96 +1,301 @@
 //! The `qed` binary.
 //!
-//! Today it does one thing: read textual IR, check it, and optionally print it
-//! back in canonical form. That is exactly what a frontend needs to test itself
-//! against, which is why it exists before any analysis does.
+//! Today it does two things: report what build it is, and read textual IR,
+//! check it, and optionally print it back in canonical form. The latter is
+//! exactly what a frontend needs to test itself against, which is why it
+//! exists before any analysis does.
+//!
+//! `qed analyze` is sketched in [`docs/CLI.md`](../../../docs/CLI.md) and not
+//! implemented. The logging and version scaffolding here is deliberately built
+//! first, so that `analyze` is debuggable on the day it lands rather than
+//! instrumented afterwards.
+
+mod analyze;
+mod logging;
+mod version;
 
 use qed_ir::validate::{Severity, validate};
 use std::process::ExitCode;
+use tracing::{Level, debug, error, info, info_span, trace, warn};
 
 const USAGE: &str = "\
-usage: qed check [--print] [--quiet] <file.qed>...
+usage: qed <command> [options]
 
-  check    parse each file, report well-formedness problems
-    --print   write the canonical form of each file to stdout
-    --quiet   report only errors, not warnings
+commands:
+  check [--print] [--errors-only] <file.qed>...
+      parse each file, report well-formedness problems
+        --print        write the canonical form of each file to stdout
+        --errors-only  report only errors, not warnings
+
+  analyze [options] <file.qed>...
+      run checkers and report findings
+        --format text|json   output format          [default: text]
+        --out <path>         write the report here instead of stdout
+        --checkers <a,b>     run only these checkers
+        --disable <a,b>      run everything except these
+        --jobs <n>           worker threads      [default: available cores]
+        --sequential         analyze one component at a time
+
+  checkers list
+      list the checkers, their soundness, and what they report
+
+  version [--short]
+      print the version, commit, and build provenance
+
+exit codes: 0 clean, 1 findings, 2 the tool could not finish
 ";
 
+/// Exit codes, fixed by `docs/CLI.md`. Keeping 1 and 2 apart is what lets CI
+/// tell "your code has a problem" from "the analyzer broke".
+mod exit {
+    use std::process::ExitCode;
+
+    /// Ran to completion, nothing to report.
+    pub const CLEAN: ExitCode = ExitCode::SUCCESS;
+    /// Ran to completion, found something worth reporting.
+    pub const FINDINGS: ExitCode = ExitCode::FAILURE;
+    /// Did not run to completion. `ExitCode::from` is not `const`, so this one
+    /// is a function while its neighbours are constants.
+    pub fn tool_error() -> ExitCode {
+        ExitCode::from(2)
+    }
+}
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+
+    // Log flags are global, so they come off the list before the subcommand
+    // sees its own arguments.
+    let options = match logging::Options::take_from(&mut args) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("qed: {message}\n\n{USAGE}\n{}", logging::USAGE);
+            return exit::tool_error();
+        }
+    };
+    if let Err(message) = logging::init(&options) {
+        eprintln!("qed: {message}");
+        return exit::tool_error();
+    }
+
+    debug!(
+        argv = ?std::env::args().collect::<Vec<_>>(),
+        cwd = ?std::env::current_dir().ok(),
+        "invoked"
+    );
+
     match args.first().map(String::as_str) {
         Some("check") => check(&args[1..]),
+        Some("analyze") => analyze::run(&args[1..]),
+        Some("checkers") => checkers(&args[1..]),
+        Some("version") => {
+            let build = version::Build::current();
+            if args[1..].iter().any(|a| a == "--short") {
+                println!("{}", build.short());
+            } else {
+                println!("{build}");
+            }
+            exit::CLEAN
+        }
+        Some("-V") | Some("--version") => {
+            println!("{}", version::Build::current().short());
+            exit::CLEAN
+        }
         Some("-h") | Some("--help") | None => {
-            print!("{USAGE}");
-            ExitCode::SUCCESS
+            print!("{USAGE}\n{}", logging::USAGE);
+            exit::CLEAN
         }
         Some(other) => {
+            error!(command = other, "unknown command");
             eprintln!("qed: unknown command `{other}`\n\n{USAGE}");
-            ExitCode::FAILURE
+            exit::tool_error()
+        }
+    }
+}
+
+/// `qed checkers list` / `describe`.
+///
+/// Rule 7 says soundness is a declared per-checker property. This is where a
+/// user reads it without running anything.
+fn checkers(args: &[String]) -> ExitCode {
+    match args.first().map(String::as_str) {
+        Some("list") | None => {
+            for checker in qed_checkers::REGISTRY {
+                println!(
+                    "{:<12} {:<10} {}",
+                    checker.name,
+                    checker.soundness.to_string(),
+                    checker.summary
+                );
+            }
+            exit::CLEAN
+        }
+        Some("describe") => {
+            let Some(name) = args.get(1) else {
+                eprintln!("qed: `checkers describe` needs a checker name");
+                return exit::tool_error();
+            };
+            let Some(checker) = qed_checkers::find(name) else {
+                error!(checker = %name, "unknown checker");
+                eprintln!("qed: unknown checker `{name}`");
+                return exit::tool_error();
+            };
+            println!("{}  —  {}", checker.name, checker.summary);
+            println!("  soundness: {}", checker.soundness);
+            println!("  reports:");
+            for issue_type in checker.issue_types {
+                println!(
+                    "    {:<16} {:<8} {:<16} {}{}",
+                    issue_type.id,
+                    issue_type.severity,
+                    issue_type.category,
+                    issue_type.summary,
+                    if issue_type.default_on {
+                        ""
+                    } else {
+                        " (off by default)"
+                    }
+                );
+            }
+            exit::CLEAN
+        }
+        Some(other) => {
+            eprintln!("qed: unknown subcommand `checkers {other}`\n\n{USAGE}");
+            exit::tool_error()
         }
     }
 }
 
 fn check(args: &[String]) -> ExitCode {
     let mut print = false;
-    let mut quiet = false;
+    let mut errors_only = false;
     let mut paths = Vec::new();
     for arg in args {
         match arg.as_str() {
             "--print" => print = true,
-            "--quiet" => quiet = true,
+            // `--quiet` was this flag's name before `-v` existed. It reads as
+            // log control now, and this is output control, so it was renamed.
+            "--errors-only" | "--quiet" => errors_only = true,
             other if other.starts_with('-') => {
+                error!(option = other, "unknown option");
                 eprintln!("qed: unknown option `{other}`\n\n{USAGE}");
-                return ExitCode::FAILURE;
+                return exit::tool_error();
             }
             other => paths.push(other),
         }
     }
     if paths.is_empty() {
+        error!("no input files");
         eprintln!("qed: nothing to check\n\n{USAGE}");
-        return ExitCode::FAILURE;
+        return exit::tool_error();
     }
 
-    let mut failed = false;
+    let span = info_span!("check", files = paths.len(), print, errors_only);
+    let _entered = span.enter();
+    info!(files = paths.len(), "checking");
+
+    let mut tool_error = false;
+    let mut findings = 0usize;
+
     for path in paths {
+        let span = info_span!("file", path);
+        let _entered = span.enter();
+
         let source = match std::fs::read_to_string(path) {
             Ok(source) => source,
             Err(error) => {
+                error!(%error, "cannot read");
                 eprintln!("qed: {path}: {error}");
-                failed = true;
+                tool_error = true;
                 continue;
             }
         };
+        debug!(bytes = source.len(), lines = source.lines().count(), "read");
+
         let module = match qed_textual::parse_module(&source) {
             Ok(module) => module,
             Err(error) => {
+                error!(%error, "parse failed");
                 eprintln!("{path}:{error}");
-                failed = true;
+                tool_error = true;
                 continue;
             }
         };
+        info!(
+            language = %module.language,
+            procedures = module.procedures.len(),
+            declarations = module.declarations.len(),
+            globals = module.globals.len(),
+            types = module.tenv.structs().count(),
+            "parsed"
+        );
+        if tracing::enabled!(Level::TRACE) {
+            for proc in &module.procedures {
+                trace!(
+                    procedure = %proc.name(),
+                    nodes = proc.nodes().len(),
+                    instructions = proc.nodes().iter().map(|n| n.instrs.len()).sum::<usize>(),
+                    "procedure"
+                );
+            }
+        }
 
-        for diagnostic in validate(&module) {
-            if quiet && diagnostic.severity != Severity::Error {
+        let diagnostics = validate(&module);
+        let errors = diagnostics
+            .iter()
+            .filter(|d| d.severity == Severity::Error)
+            .count();
+        let warnings = diagnostics.len() - errors;
+        debug!(errors, warnings, "validated");
+
+        for diagnostic in &diagnostics {
+            match diagnostic.severity {
+                Severity::Error => error!(
+                    procedure = diagnostic.proc.map(|p| p.to_string()),
+                    loc = %diagnostic.loc,
+                    "{}", diagnostic.message
+                ),
+                Severity::Warning => warn!(
+                    procedure = diagnostic.proc.map(|p| p.to_string()),
+                    loc = %diagnostic.loc,
+                    "{}", diagnostic.message
+                ),
+            }
+            if errors_only && diagnostic.severity != Severity::Error {
                 continue;
             }
             eprintln!("{path}: {diagnostic}");
-            failed |= diagnostic.severity == Severity::Error;
         }
+        // Only errors move the exit code. A warning is "suspicious but
+        // analyzable", and a tool that fails CI on those gets switched off.
+        findings += errors;
 
         let missing = qed_ir::validate::undeclared_callees(&module);
-        if !missing.is_empty() && !quiet {
+        if !missing.is_empty() {
             let names: Vec<String> = missing.iter().map(ToString::to_string).collect();
-            eprintln!("{path}: note: calls not declared here: {}", names.join(", "));
+            // Not a finding: a callee declared in another translation unit is
+            // normal. It becomes interesting once a spec says which artifact
+            // this unit belongs to, and nothing resolves it there.
+            info!(count = missing.len(), callees = ?names, "callees not declared here");
+            if !errors_only {
+                eprintln!("{path}: note: calls not declared here: {}", names.join(", "));
+            }
         }
 
         if print {
+            debug!("printing canonical form");
             print!("{}", qed_textual::print_module(&module));
         }
     }
 
-    if failed {
-        ExitCode::FAILURE
+    if tool_error {
+        info!("finished with a tool error");
+        return exit::tool_error();
+    }
+    info!(findings, "finished");
+    if findings > 0 {
+        exit::FINDINGS
     } else {
-        ExitCode::SUCCESS
+        exit::CLEAN
     }
 }

@@ -1,0 +1,170 @@
+//! Collecting findings, and deciding which of them a reader sees.
+
+use crate::issue::{Issue, Severity};
+use qed_ir::Symbol;
+use std::collections::HashSet;
+
+/// Where checkers put their findings.
+///
+/// Deduplicating here rather than in each checker is deliberate: the same bug
+/// reached along two paths is one bug, and every checker would otherwise have
+/// to reinvent the same suppression.
+#[derive(Clone, Debug, Default)]
+pub struct IssueLog {
+    issues: Vec<Issue>,
+    seen: HashSet<(&'static str, String, String, String)>,
+    suppressed: usize,
+}
+
+impl IssueLog {
+    pub fn new() -> IssueLog {
+        IssueLog::default()
+    }
+
+    /// Record a finding. Returns whether it was new.
+    pub fn report(&mut self, issue: Issue) -> bool {
+        if !self.seen.insert(issue.dedup_key()) {
+            self.suppressed += 1;
+            return false;
+        }
+        self.issues.push(issue);
+        true
+    }
+
+    /// Findings in report order: most severe first, then by source position,
+    /// so that output is stable across runs and diffable in CI.
+    pub fn issues(&self) -> Vec<&Issue> {
+        let mut out: Vec<&Issue> = self.issues.iter().collect();
+        out.sort_by(|a, b| {
+            a.issue_type
+                .severity
+                .cmp(&b.issue_type.severity)
+                .then_with(|| {
+                    a.loc
+                        .file
+                        .map(|f| f.to_string())
+                        .cmp(&b.loc.file.map(|f| f.to_string()))
+                })
+                .then_with(|| a.loc.line.cmp(&b.loc.line))
+                .then_with(|| a.loc.col.cmp(&b.loc.col))
+                .then_with(|| a.issue_type.id.cmp(b.issue_type.id))
+        });
+        out
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.issues.is_empty()
+    }
+
+    pub fn len(&self) -> usize {
+        self.issues.len()
+    }
+
+    /// How many duplicates were folded away. Worth logging: a large number
+    /// usually means a checker is reporting inside a loop body.
+    pub fn deduplicated(&self) -> usize {
+        self.suppressed
+    }
+
+    pub fn count_at_least(&self, severity: Severity) -> usize {
+        self.issues
+            .iter()
+            .filter(|issue| issue.issue_type.severity <= severity)
+            .count()
+    }
+
+    /// Fold another log into this one, preserving deduplication. Used once
+    /// procedures are analyzed in parallel.
+    pub fn merge(&mut self, other: IssueLog) {
+        for issue in other.issues {
+            self.report(issue);
+        }
+    }
+
+    /// Fill in `file` on every location that does not have one.
+    ///
+    /// Instruction locations in the IR carry only a line and column; the file
+    /// is recorded once per module. A checker sees a `Procdesc` and cannot know
+    /// it, so the caller supplies it after analyzing a module and before
+    /// merging into a shared log. Without this a finding cannot be tied to a
+    /// file, and nothing downstream can quote the source.
+    pub fn anchor(&mut self, file: Symbol) {
+        self.anchor_by(|_| Some(file));
+    }
+
+    /// As [`anchor`](Self::anchor), but choosing the file per finding.
+    ///
+    /// Once several modules are analyzed in one run, a single default is
+    /// wrong: each finding belongs to the module its procedure came from. The
+    /// caller holds that mapping — nothing below it does.
+    pub fn anchor_by(&mut self, file_of: impl Fn(&Issue) -> Option<Symbol>) {
+        for issue in &mut self.issues {
+            let Some(file) = file_of(issue) else {
+                continue;
+            };
+            if issue.loc.file.is_none() {
+                issue.loc.file = Some(file);
+            }
+            for step in &mut issue.trace {
+                if step.loc.file.is_none() {
+                    step.loc.file = Some(file);
+                }
+            }
+        }
+        // The dedup key includes the location, so the index is stale now.
+        self.seen = self.issues.iter().map(|issue| issue.dedup_key()).collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::issue::{IssueType, Soundness};
+    use qed_ir::{Loc, Procname, Symbol};
+
+    const TYPE: IssueType = IssueType {
+        id: "test-issue",
+        severity: Severity::Warning,
+        category: "correctness",
+        summary: "a test issue",
+        default_on: true,
+    };
+
+    fn issue(line: u32, message: &str) -> Issue {
+        Issue::new(
+            "test",
+            TYPE,
+            Procname::simple(Symbol::from("f")),
+            Loc::new(Symbol::from("a.c"), line, 1),
+            message,
+            Soundness::Sound,
+        )
+    }
+
+    #[test]
+    fn identical_findings_are_reported_once() {
+        let mut log = IssueLog::new();
+        assert!(log.report(issue(10, "same")));
+        assert!(!log.report(issue(10, "same")));
+        assert_eq!(log.len(), 1);
+        assert_eq!(log.deduplicated(), 1);
+    }
+
+    #[test]
+    fn findings_differing_in_location_are_distinct() {
+        let mut log = IssueLog::new();
+        log.report(issue(10, "same"));
+        log.report(issue(11, "same"));
+        assert_eq!(log.len(), 2);
+    }
+
+    #[test]
+    fn output_order_is_by_source_position() {
+        let mut log = IssueLog::new();
+        log.report(issue(30, "c"));
+        log.report(issue(10, "a"));
+        log.report(issue(20, "b"));
+        let lines: Vec<u32> = log.issues().iter().map(|i| i.loc.line).collect();
+        assert_eq!(lines, [10, 20, 30]);
+    }
+}

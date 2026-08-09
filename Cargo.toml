@@ -1,11 +1,23 @@
 [workspace]
 resolver = "3"
-members = ["crates/qed-ir", "crates/qed-textual", "crates/qed-cli", "crates/qed-absint"]
+members = [
+    "crates/qed-ir",
+    "crates/qed-textual",
+    "crates/qed-cli",
+    "crates/qed-absint",
+    "crates/qed-report",
+    "crates/qed-checkers",
+    "crates/qed-summaries",
+    "crates/qed-driver",
+]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license-file = "LICENSE"
+# Not an OSI licence: free for personal and academic use, commercial use needs
+# a separate agreement. See LICENSE.
+publish = false
 repository = "https://github.com/mycroft92/qed-ai"
 
 [workspace.dependencies]
@@ -13,8 +25,24 @@ qed-ir = { path = "crates/qed-ir" }
 qed-textual = { path = "crates/qed-textual" }
 
 qed-absint = { path = "crates/qed-absint" }
+qed-report = { path = "crates/qed-report" }
+qed-checkers = { path = "crates/qed-checkers" }
+qed-summaries = { path = "crates/qed-summaries" }
+qed-driver = { path = "crates/qed-driver" }
 
 imbl = "7"
 indexmap = "2"
 proptest = "1"
+rayon = "1"
+redb = "4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = [
+    "std",
+    "fmt",
+    "ansi",
+    "env-filter",
+    "json",
+] }
