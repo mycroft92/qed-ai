@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.20)
-project(qed-clang-plugin CXX)
+
+# C is enabled even though every source here is C++. LLVMConfig.cmake pulls in
+# FindLibEdit, which calls check_include_file() — and that compiles a `.c`
+# probe. With only CXX enabled a *clean* configure dies with "try_compile()
+# works only for enabled languages", while a re-configure over an existing
+# cache succeeds, so the breakage only ever appears to someone cloning fresh.
+project(qed-clang-plugin CXX C)
 
 # Point CMake at a Clang installation with development headers, e.g.
 #   cmake -B build -DCMAKE_PREFIX_PATH=$(brew --prefix llvm)

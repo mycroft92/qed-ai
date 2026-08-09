@@ -2,13 +2,15 @@
 #
 # Lower C or C++ and analyze it, in one step. The common case.
 #
-#   ./scripts/run.sh aliasing                 # a name from tests/
-#   ./scripts/run.sh path/to/file.c
-#   ./scripts/run.sh aliasing --show-ir       # print the IR first
+#   ./scripts/run.sh path/to/file.c           # any file, anywhere
+#   ./scripts/run.sh aliasing                 # or a name from tests/
+#   ./scripts/run.sh file.c --show-ir         # print the IR first
+#   ./scripts/run.sh file.c --keep-ir         # leave file.qed beside the source
+#   ./scripts/run.sh file.c --keep /tmp/x.qed # ...or somewhere specific
 #   ./scripts/run.sh aliasing --checkers liveness
 #   ./scripts/run.sh --list
 #
-# Flags other than --show-ir and --keep go to `qed analyze`.
+# Flags other than --show-ir, --keep-ir and --keep go to `qed analyze`.
 #
 # Exit codes: 0 clean, 1 findings, 2 the tool could not finish.
 
@@ -16,13 +18,14 @@
 
 show_ir=0
 keep=""
+keep_beside=0
 source_arg=""
 analyze_args=()
 
 while [ $# -gt 0 ]; do
   case "$1" in
     -h | --help)
-      sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     --list)
@@ -31,6 +34,10 @@ while [ $# -gt 0 ]; do
       ;;
     --show-ir)
       show_ir=1
+      shift
+      ;;
+    --keep-ir)
+      keep_beside=1
       shift
       ;;
     --keep)
@@ -59,8 +66,15 @@ done
 
 src="$(qed_resolve_source "$source_arg")"
 
+if [ "$keep_beside" -eq 1 ] && [ -n "$keep" ]; then
+  die "pass either --keep-ir or --keep <path>, not both"
+fi
+
 if [ -n "$keep" ]; then
   ir="$keep"
+elif [ "$keep_beside" -eq 1 ]; then
+  # Next to the source, named after it: `src/foo.c` becomes `src/foo.qed`.
+  ir="${src%.*}.qed"
 else
   ir="$(mktemp -t qed-ir).qed"
   trap 'rm -f "$ir"' EXIT

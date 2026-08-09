@@ -47,13 +47,23 @@ You need Rust (2024 edition) and, for analyzing C or C++, an LLVM development
 install matching the plugin.
 
 ```bash
-# The analyzer
-cargo build --release            # → target/release/qed
+./scripts/setup.sh               # builds both, then proves they work
+```
 
-# The Clang plugin, for turning C/C++ into IR
+It checks prerequisites, builds the analyzer and the Clang plugin, and then
+verifies the two together by lowering a real file and asserting the expected
+findings — because a plugin that builds but cannot be *loaded* by the Clang on
+this machine is the commonest way to get stuck.
+
+`--release` for an optimized analyzer, `--check` to verify an existing build
+without rebuilding, `--skip-plugin` if you only want the Rust side. Doing it by
+hand instead:
+
+```bash
+cargo build --release
 cmake -S clang-plugin -B clang-plugin/build \
       -DCMAKE_PREFIX_PATH="$(brew --prefix llvm)"
-cmake --build clang-plugin/build  # → clang-plugin/build/qed-emit-ir.so
+cmake --build clang-plugin/build
 ```
 
 On Linux, point `CMAKE_PREFIX_PATH` at your LLVM install instead. The Rust side
@@ -108,7 +118,8 @@ binary for you. [`tests/`](tests) holds C programs that each say at the top
 what they expect.
 
 ```bash
-./scripts/run.sh --list                 # what is available
+./scripts/run.sh path/to/your.c         # any file, anywhere
+./scripts/run.sh --list                 # the bundled examples
 ./scripts/run.sh dead_stores            # expect six findings
 ./scripts/run.sh aliasing               # expect none
 ./scripts/run.sh aliasing --show-ir     # print the IR first

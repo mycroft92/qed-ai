@@ -8,7 +8,8 @@ All of them take `--help`.
 
 | Script | Does |
 |---|---|
-| `run.sh` | Lower C/C++ **and** analyze it. The one to reach for. |
+| `setup.sh` | Build everything, then prove it works. Run this first. |
+| `run.sh` | Lower C/C++ **and** analyze it. The one to reach for after that. |
 | `lower.sh` | C/C++ → textual IR |
 | `analyze.sh` | textual IR → findings |
 | `check.sh` | Validate IR, optionally print its canonical form |
@@ -19,11 +20,20 @@ All of them take `--help`.
 ## Setup
 
 ```bash
-cargo build
-cmake -S clang-plugin -B clang-plugin/build \
-      -DCMAKE_PREFIX_PATH="$(brew --prefix llvm)"
-cmake --build clang-plugin/build
+./scripts/setup.sh              # debug build, plugin included
+./scripts/setup.sh --release    # optimized analyzer
+./scripts/setup.sh --check      # verify an existing build, build nothing
+./scripts/setup.sh --skip-plugin
 ```
+
+Idempotent — cargo and cmake both no-op when nothing moved. Run it again after
+changing the plugin or updating LLVM.
+
+The verification at the end is the point, not decoration. A plugin that builds
+but cannot be loaded by the Clang on this machine is the commonest way to get
+stuck, and without a check it surfaces much later as something baffling. So
+setup lowers a real file, asserts liveness finds exactly the six dead stores in
+`tests/dead_stores.c`, and asserts it stays silent on `tests/aliasing.c`.
 
 The scripts find the plugin, a usable Clang, and the `qed` binary themselves,
 and say what to do if one is missing. Override any of them:
@@ -33,6 +43,7 @@ and say what to do if one is missing. Override any of them:
 | `QED_CLANG` | Homebrew LLVM, then `/usr/local`, then `clang-19/18/17` |
 | `QED_PLUGIN` | `clang-plugin/build/qed-emit-ir.{so,dylib}` |
 | `QED_BIN` | `target/release/qed` if newer, else `target/debug/qed` |
+| `QED_LLVM_PREFIX` | `brew --prefix llvm`, then `llvm-config --prefix` (setup only) |
 
 On macOS the **system** Clang cannot load the plugin — it was built against
 different headers. Use Homebrew's.
@@ -52,7 +63,8 @@ A bare name is looked up in [`tests/`](../tests), so these are equivalent:
 ./scripts/run.sh aliasing                      # expect none
 ./scripts/run.sh null_deref --checkers null-deref
 ./scripts/run.sh aliasing --show-ir            # print the IR first
-./scripts/run.sh aliasing --keep /tmp/a.qed    # and keep it
+./scripts/run.sh my.c --keep-ir                # leave my.qed beside the source
+./scripts/run.sh my.c --keep /tmp/a.qed        # ...or somewhere specific
 
 ./scripts/lower.sh null_deref                  # IR to stdout
 ./scripts/lower.sh foo.c -o foo.qed
