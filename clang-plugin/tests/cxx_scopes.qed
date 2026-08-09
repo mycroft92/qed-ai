@@ -8,6 +8,14 @@ type Counter {
   method Counter::total<_ZNK7Counter5totalEv>;
 }
 
+type lambda_62_12 {
+  method lambda_62_12::operator__<_ZZ17captured_by_valueiENK3$_0clEi>;
+}
+
+type lambda_70_14 {
+  method lambda_70_14::operator__<_ZZ21captured_by_referenceiENK3$_0clEi>;
+}
+
 declare sink<_Z4sinki>(&p0 : i32) : i32 !8:5
 
 declare use_ptr<_Z7use_ptrPi>(&p0 : *i32) : void !9:6

@@ -397,6 +397,12 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
 
     log.anchor_by(|issue| source_of.get(&issue.procedure.to_string()).copied());
 
+    // What the run could *not* look at. Reported for the same reason
+    // `ModelUsed` is: a result set means nothing without knowing what it was
+    // drawn from, and "No issues found" over a procedure the frontend refused
+    // is indistinguishable from a clean answer. See `qed_report::Coverage`.
+    log.set_coverage(coverage_of(&borrowed, &model_modules));
+
     let tool = ToolInfo {
         name: "qed",
         version: crate::version::VERSION,
@@ -899,4 +905,86 @@ fn modelled_callees_by_procedure(
         }
     }
     out
+}
+
+/// Count what was and was not analyzed.
+///
+/// The interesting figure is not how many declarations a module has — every C
+/// program declares `malloc` — but how many of them are **called from code
+/// that was analyzed**. A declaration nobody calls costs nothing; a called one
+/// is a hole in the middle of a result, because the analysis has to assume the
+/// call could do anything.
+fn coverage_of(modules: &[&Module], models: &[Module]) -> qed_report::Coverage {
+    use std::collections::HashSet;
+
+    let defined: HashSet<String> = modules
+        .iter()
+        .flat_map(|module| module.procedures.iter())
+        .filter(|proc| proc.attrs.is_defined)
+        .map(|proc| proc.name().to_string())
+        .collect();
+
+    let modelled: HashSet<String> = models
+        .iter()
+        .flat_map(|module| module.procedures.iter())
+        .filter(|proc| proc.attrs.is_defined)
+        .map(|proc| proc.name().to_string())
+        .collect();
+
+    // A procedure may be declared in one unit and defined in another, which is
+    // the normal shape of a multi-file program — so "no body" means no body
+    // *anywhere*, not "declared here".
+    let mut without_body: HashSet<String> = HashSet::new();
+    for module in modules {
+        for decl in &module.declarations {
+            let name = decl.name.to_string();
+            if !defined.contains(&name) && !modelled.contains(&name) {
+                without_body.insert(name);
+            }
+        }
+    }
+
+    let mut called: Vec<String> = HashSet::<String>::from_iter(
+        modules
+            .iter()
+            .flat_map(|module| module.procedures.iter())
+            .filter(|proc| proc.attrs.is_defined)
+            .flat_map(|proc| proc.nodes().iter())
+            .flat_map(|node| node.instrs.iter())
+            .filter_map(|instr| match instr {
+                qed_ir::Instr::Call { callee, .. } => match callee {
+                    qed_ir::Exp::Const(qed_ir::Const::Fun(name)) => Some(name.to_string()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .filter(|name| without_body.contains(name)),
+    )
+    .into_iter()
+    .collect();
+    // Stable output: a report that reorders between runs is not diffable.
+    called.sort();
+
+    let modelled_and_used = modules
+        .iter()
+        .flat_map(|module| module.procedures.iter())
+        .flat_map(|proc| proc.nodes().iter())
+        .flat_map(|node| node.instrs.iter())
+        .filter_map(|instr| match instr {
+            qed_ir::Instr::Call {
+                callee: qed_ir::Exp::Const(qed_ir::Const::Fun(name)),
+                ..
+            } => Some(name.to_string()),
+            _ => None,
+        })
+        .filter(|name| modelled.contains(name))
+        .collect::<HashSet<_>>()
+        .len();
+
+    qed_report::Coverage {
+        analyzed: defined.len(),
+        without_body: without_body.len(),
+        called_without_body: called,
+        modelled: modelled_and_used,
+    }
 }

@@ -1,0 +1,9 @@
+corpus:    stb_sprintf
+source:    nothings/stb @ 2c980bb59875
+lowered:   10 / 13 procedures (76.9%)
+types:     2
+globals:   11
+
+refused, by reason:
+     2  variadic functions are not modelled
+     1  unsupported expression: VAArgExpr

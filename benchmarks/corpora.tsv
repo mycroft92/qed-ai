@@ -1,0 +1,28 @@
+# Real code, pinned. One corpus per line, tab-separated:
+#
+#   name <TAB> repo <TAB> commit <TAB> files (comma-separated) <TAB> flags
+#
+# `repo` is a GitHub `owner/name`; files are fetched from raw.githubusercontent
+# at exactly `commit`. Pinning to a commit rather than a branch is the whole
+# point — a coverage baseline that moves because upstream moved tells you
+# nothing about the frontend.
+#
+# Chosen for what they exercise, not for size. Between them they cover string
+# handling, pointer arithmetic, function pointers, tagged unions, bit twiddling
+# and macro-heavy embedded style, which is where a frontend actually breaks.
+#
+# `.h` files are listed because they must be on disk for the compile to
+# succeed. Only `.c` files, and headers named by a driver in `drivers/`, are
+# lowered.
+
+cjson	DaveGamble/cJSON	acc76239bee01d8e9c858ae2cab296704e52d916	cJSON.c,cJSON.h	-I.
+inih	benhoyt/inih	5cc5e2c24642513aaa5b19126aad42d0e4e0923e	ini.c,ini.h	-I.
+logc	rxi/log.c	f9ea34994bd58ed342d2245cd4110bb5c6790153	src/log.c,src/log.h	-Isrc
+tinyexpr	codeplea/tinyexpr	ef201db6d23d920bfba5141bfc687e1b4d865f11	tinyexpr.c,tinyexpr.h	-I.
+sds	antirez/sds	5347739b1581fcba74fd5cab1fc21d2aef317d71	sds.c,sds.h,sdsalloc.h	-I.
+stb_sprintf	nothings/stb	2c980bb59875b0d32144a71867fbdebb2f77cd20	stb_sprintf.h	-I.
+
+# Corpora that ship with the repository: `-` for the repo, and `fetch.sh`
+# copies them out of `local/` instead of downloading. Used where the point is
+# to pin a *behaviour* rather than to measure someone else's code.
+cxx_stdlib	-	local	stdlib.cpp	-std=c++17

@@ -1,0 +1,10 @@
+corpus:    cxx_stdlib
+source:    benchmarks/local/cxx_stdlib
+lowered:   8 / 13 procedures (61.5%)
+types:     10
+globals:   0
+
+refused, by reason:
+     2  unsupported expression: CXXConstructExpr
+     2  unsupported expression: CXXBindTemporaryExpr
+     1  unsupported lvalue: CXXOperatorCallExpr

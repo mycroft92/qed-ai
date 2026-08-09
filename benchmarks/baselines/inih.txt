@@ -1,0 +1,5 @@
+corpus:    inih
+source:    benhoyt/inih @ 5cc5e2c24642
+lowered:   9 / 9 procedures (100.0%)
+types:     3
+globals:   0

@@ -5,8 +5,6 @@ union Overlay { int i; float f; };
 
 int read_union(union Overlay *u) { return u->i; }
 
-int comma(int a) { return (a = a + 1, a); }
-
 int gnu_elvis(int a) { return a ?: 1; }
 
 int variadic(int n, ...);

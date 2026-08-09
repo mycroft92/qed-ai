@@ -47,6 +47,16 @@ std::string FunctionLowering::varName(const VarDecl *VD) {
   return Name;
 }
 
+std::string FunctionLowering::globalName(const VarDecl *VD) {
+  if (!VD->isStaticLocal())
+    return VD->getName().str();
+  std::string Owner = "fn";
+  if (const auto *FD =
+          dyn_cast_or_null<FunctionDecl>(VD->getParentFunctionOrMethod()))
+    Owner = FD->getNameAsString();
+  return Owner + "$" + VD->getName().str();
+}
+
 std::string FunctionLowering::locOf(SourceLocation SLoc) {
   auto PLoc = Ctx.getSourceManager().getPresumedLoc(SLoc);
   if (PLoc.isInvalid())
@@ -222,8 +232,22 @@ void FunctionLowering::declStmt(const DeclStmt *S) {
         continue; // declared at module level by the emitter
       return fail(std::string("unsupported declaration: ") + D->getDeclKindName());
     }
-    if (VD->hasExternalStorage() || VD->isStaticLocal())
-      return fail("static or extern local variables are not modelled");
+    // A `static` local is a global that happens to be *named* inside a
+    // procedure: one instance for the whole program, initialized once, and
+    // outliving every call. So it gets no `var_begin`, no `exit_scope`, and —
+    // importantly — no initializing store here. Emitting one would reset it on
+    // entry, which is precisely the opposite of what `static` means and would
+    // make a counter look like a constant to every checker. The module emitter
+    // declares it instead; uses resolve through `hasGlobalStorage()` in
+    // `lvalue`.
+    if (VD->isStaticLocal()) {
+      StaticLocals.push_back(VD);
+      continue;
+    }
+    // `extern int x;` in a block names a module-level global. Nothing to
+    // declare, nothing to initialize.
+    if (VD->hasExternalStorage())
+      continue;
 
     std::string Ty = Types.lower(VD->getType());
     if (Ty.empty())
@@ -239,12 +263,173 @@ void FunctionLowering::declStmt(const DeclStmt *S) {
       Scopes.back().push_back(Name);
 
     if (const Expr *Init = VD->getInit()) {
-      std::string Value = valueFor(Init, VD->getType());
+      InitBudget = kInitializerBudget;
+      initialize("&" + Name, VD->getType(), Init);
       if (failed())
         return;
-      emit("store &" + Name + " <- " + Value + " : " + Ty + locOf(Init->getBeginLoc()));
     }
   }
+}
+
+// --------------------------------------------------------- initializer lists
+
+void FunctionLowering::initialize(const std::string &Addr, QualType Ty,
+                                  const Expr *Init) {
+  if (failed())
+    return;
+
+  // What C leaves out of an initializer list, Clang's *semantic* form fills in
+  // with one of these. Reaching one means "and the rest is zero".
+  if (isa<ImplicitValueInitExpr>(Init->IgnoreParens()))
+    return zeroInitialize(Addr, Ty, Init->getBeginLoc());
+
+  const auto *List = dyn_cast<InitListExpr>(Init->IgnoreParens());
+  if (!List) {
+    // The ordinary case: a scalar, a reference binding, or `char s[] = "hi"`,
+    // where the initializer is a `StringLiteral` and not a list at all.
+    std::string Slot = Types.lower(Ty);
+    if (Slot.empty())
+      return fail("unsupported initializer type: " + Ty.getAsString());
+    std::string Value = valueFor(Init, Ty);
+    if (failed())
+      return;
+    emit("store " + Addr + " <- " + Value + " : " + Slot +
+         locOf(Init->getBeginLoc()));
+    return;
+  }
+
+  // Designated initializers (`.field = v`, `[3] = v`) are reordered into
+  // declaration order in the semantic form, with the gaps filled. Reading that
+  // form rather than the syntactic one handles them with no special case —
+  // which matters, because designated initializers are everywhere in embedded
+  // C.
+  if (!List->isSemanticForm())
+    if (const InitListExpr *Semantic = List->getSemanticForm())
+      List = Semantic;
+
+  if (const RecordDecl *RD = Ty->getAsRecordDecl())
+    return initializeRecord(Addr, RD, List);
+  if (Ctx.getAsArrayType(Ty))
+    return initializeArray(Addr, Ty, List);
+  // `int x = {1}` — a braced scalar. The list has exactly one element and
+  // means the same as the element.
+  if (List->getNumInits() == 1)
+    return initialize(Addr, Ty, List->getInit(0));
+  fail("initializer list for an unsupported type: " + Ty.getAsString());
+}
+
+void FunctionLowering::initializeRecord(const std::string &Addr,
+                                        const RecordDecl *RD,
+                                        const InitListExpr *List) {
+  // A union initializer writes one member, and which member is live is exactly
+  // the fact the IR has no way to record. Lowering it as a store to the first
+  // field would claim something false about every other field.
+  if (RD->isUnion())
+    return fail("union initializer lists are not modelled");
+  if (const auto *CXX = dyn_cast<CXXRecordDecl>(RD))
+    if (CXX->getNumBases() != 0)
+      return fail("aggregate initialization of a derived class");
+
+  std::string Record = Types.recordName(RD);
+  if (Record.empty())
+    return fail("initializer list for an unnameable record");
+
+  unsigned Index = 0;
+  for (const FieldDecl *Field : RD->fields()) {
+    if (Field->isBitField())
+      return fail("initializer list for a record with bitfields");
+    if (Field->getName().empty())
+      return fail("initializer list for a record with an unnamed field");
+    // Clang's semantic form normally supplies every member, so running out
+    // means an anonymous member or a form this walk does not understand.
+    // Leaving the rest unwritten reads as "unknown", which is the safe
+    // direction: no checker will claim a value that was never stored.
+    if (Index >= List->getNumInits())
+      return;
+    initialize(Addr + "." + Record + "." + Field->getName().str(),
+               Field->getType(), List->getInit(Index++));
+    if (failed())
+      return;
+  }
+}
+
+void FunctionLowering::initializeArray(const std::string &Addr, QualType Ty,
+                                       const InitListExpr *List) {
+  const ArrayType *Array = Ctx.getAsArrayType(Ty);
+  QualType Element = Array->getElementType();
+
+  for (unsigned I = 0; I != List->getNumInits(); ++I) {
+    if (InitBudget == 0)
+      return;
+    --InitBudget;
+    initialize(Addr + "[" + std::to_string(I) + "]", Element, List->getInit(I));
+    if (failed())
+      return;
+  }
+
+  // `int a[8] = {1}` — one written element and a filler standing for the
+  // other seven. The filler is one expression however many elements it covers,
+  // so it has to be expanded here.
+  const Expr *Filler = List->getArrayFiller();
+  if (!Filler)
+    return;
+  const auto *Constant = dyn_cast<ConstantArrayType>(Array);
+  if (!Constant)
+    return;
+  uint64_t Total = Constant->getSize().getLimitedValue();
+  for (uint64_t I = List->getNumInits(); I < Total; ++I) {
+    if (InitBudget == 0)
+      return;
+    --InitBudget;
+    initialize(Addr + "[" + std::to_string(I) + "]", Element, Filler);
+    if (failed())
+      return;
+  }
+}
+
+void FunctionLowering::zeroInitialize(const std::string &Addr, QualType Ty,
+                                      SourceLocation SLoc) {
+  if (failed() || InitBudget == 0)
+    return;
+
+  if (const RecordDecl *RD = Ty->getAsRecordDecl()) {
+    if (RD->isUnion())
+      return; // as above: nothing true to say about which member is live
+    std::string Record = Types.recordName(RD);
+    if (Record.empty())
+      return;
+    for (const FieldDecl *Field : RD->fields()) {
+      if (Field->isBitField() || Field->getName().empty())
+        return;
+      zeroInitialize(Addr + "." + Record + "." + Field->getName().str(),
+                     Field->getType(), SLoc);
+      if (failed() || InitBudget == 0)
+        return;
+    }
+    return;
+  }
+
+  if (const auto *Array = dyn_cast_or_null<ConstantArrayType>(
+          Ctx.getAsArrayType(Ty))) {
+    uint64_t Total = Array->getSize().getLimitedValue();
+    for (uint64_t I = 0; I != Total; ++I) {
+      zeroInitialize(Addr + "[" + std::to_string(I) + "]",
+                     Array->getElementType(), SLoc);
+      if (failed() || InitBudget == 0)
+        return;
+    }
+    return;
+  }
+
+  std::string Slot = Types.lower(Ty);
+  if (Slot.empty())
+    return; // unwritten reads as unknown, which is the conservative direction
+  QualType Canonical = Ty.getCanonicalType();
+  const char *Zero = Canonical->isPointerType()    ? "null"
+                     : Canonical->isRealFloatingType() ? "0.0"
+                                                       : "0";
+  --InitBudget;
+  emit("store " + Addr + " <- " + Zero + " : " + Slot + locOf(SLoc));
 }
 
 void FunctionLowering::ifStmt(const IfStmt *S) {
@@ -644,8 +829,8 @@ std::string FunctionLowering::lvalue(const Expr *E) {
     // Inside a lambda body a use of a captured variable names the *capture*,
     // not the original local — which lives in another procedure entirely.
     const CaptureBinding *Captured = capturedBinding(VD);
-    std::string Slot = Captured        ? "&" + Captured->Name
-                       : VD->hasGlobalStorage() ? "@" + VD->getName().str()
+    std::string Slot = Captured                ? "&" + Captured->Name
+                       : VD->hasGlobalStorage() ? "@" + globalName(VD)
                                                 : "&" + varName(VD);
     // A by-reference capture holds an address, exactly like a reference
     // variable, so its lvalue is one dereference further in than its slot.
@@ -694,6 +879,45 @@ std::string FunctionLowering::lvalue(const Expr *E) {
   if (const auto *Un = dyn_cast<UnaryOperator>(E))
     if (Un->getOpcode() == UO_Deref)
       return rvalue(Un->getSubExpr());
+
+  // A string literal is an array lvalue in static storage, so `"hi"` and
+  // `&"hi"[0]` denote the same thing. `Const::Str` names that storage, which
+  // makes the literal its own address — which is what array-to-pointer decay
+  // hands to `printf`, and what `rvalue` already returns for the same node.
+  //
+  // Both paths agreeing is the point: without this case every procedure
+  // containing a logging call was refused outright, and a refused procedure is
+  // invisible to every checker.
+  if (const auto *Lit = dyn_cast<StringLiteral>(E))
+    return quote(Lit->getString().str());
+
+  // `__func__`, `__FUNCTION__`, `__PRETTY_FUNCTION__`. Clang has already
+  // worked out the text; it is a string literal in static storage like any
+  // other, and it appears in exactly the assertion and logging macros that
+  // string literals were needed for.
+  if (const auto *Predefined = dyn_cast<PredefinedExpr>(E))
+    if (const StringLiteral *Name = Predefined->getFunctionName())
+      return quote(Name->getString().str());
+
+  // `(struct Point){1, 2}` — an initializer list that needs somewhere to live.
+  // Unlike a declaration's initializer it has no variable of its own, so it
+  // gets a synthetic local, which is also what gives it an address to be an
+  // lvalue at all.
+  if (const auto *Compound = dyn_cast<CompoundLiteralExpr>(E)) {
+    std::string Ty = Types.lower(Compound->getType());
+    if (Ty.empty()) {
+      fail("unsupported compound literal type: " +
+           Compound->getType().getAsString());
+      return "0";
+    }
+    std::string Name = synthLocal(Ty, "compound");
+    emit("var_begin &" + Name + " : " + Ty + locOf(E->getBeginLoc()));
+    if (!Scopes.empty())
+      Scopes.back().push_back(Name);
+    InitBudget = kInitializerBudget;
+    initialize("&" + Name, Compound->getType(), Compound->getInitializer());
+    return failed() ? "0" : "&" + Name;
+  }
 
   fail(std::string("unsupported lvalue: ") + E->getStmtClassName());
   return "0";
@@ -1102,13 +1326,30 @@ std::string FunctionLowering::rvalue(const Expr *E) {
     Lit->getValue().toString(Text, 10, E->getType()->isSignedIntegerType());
     return Text.str().str();
   }
+
+  // An enum constant is its value. Clang leaves it as a bare `DeclRefExpr`
+  // with no `LValueToRValue` cast, because an enumerator is already an rvalue
+  // — so without this case it falls all the way through to "unsupported
+  // expression", which took out every procedure in `tinyexpr` that mentioned a
+  // token kind. Enum constants name states, error codes and register fields in
+  // roughly all embedded C, so this is not a corner.
+  if (const auto *Ref = dyn_cast<DeclRefExpr>(E))
+    if (const auto *Enumerator = dyn_cast<EnumConstantDecl>(Ref->getDecl())) {
+      llvm::SmallString<32> Text;
+      Enumerator->getInitVal().toString(Text, 10);
+      return Text.str().str();
+    }
   if (const auto *Lit = dyn_cast<CharacterLiteral>(E))
     return std::to_string(Lit->getValue());
   if (const auto *Lit = dyn_cast<FloatingLiteral>(E)) {
     llvm::SmallString<32> Text;
     Lit->getValue().toString(Text);
     std::string Out = Text.str().str();
-    if (Out.find('.') == std::string::npos && Out.find('e') == std::string::npos)
+    // Give it a fractional part unless it already has one or an exponent, so
+    // the textual IR reads it back as a float rather than an integer. Clang
+    // writes the exponent in either case (`1e10`, `2.5E-16`).
+    if (Out.find('.') == std::string::npos &&
+        Out.find_first_of("eE") == std::string::npos)
       Out += ".0";
     return Out;
   }
@@ -1205,6 +1446,11 @@ std::string FunctionLowering::rvalue(const Expr *E) {
     case BO_LAnd:
     case BO_LOr:
       return shortCircuit(Bin);
+    // `a, b` — evaluate the left for its effects, then take the right. Unlike
+    // `&&` this needs no control flow, since both sides always run.
+    case BO_Comma:
+      discard(Bin->getLHS());
+      return failed() ? "0" : rvalue(Bin->getRHS());
     default:
       fail(std::string("unsupported binary operator `") +
            BinaryOperator::getOpcodeStr(Bin->getOpcode()).str() + "`");

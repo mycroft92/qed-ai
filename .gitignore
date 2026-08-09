@@ -75,3 +75,4 @@ Desktop.ini
 *.bak
 *.orig
 *.rej
+benchmarks/vendor/

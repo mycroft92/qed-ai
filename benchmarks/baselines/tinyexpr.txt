@@ -1,0 +1,8 @@
+corpus:    tinyexpr
+source:    codeplea/tinyexpr @ ef201db6d23d
+lowered:   32 / 47 procedures (68.1%)
+types:     1
+globals:   1
+
+refused, by reason:
+    15  member access through an unnameable record

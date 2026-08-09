@@ -35,9 +35,21 @@ public:
   /// The record a method belongs to, or an empty string for a free function.
   std::string methodClass(const clang::FunctionDecl *FD);
 
+  /// Complete record definitions named since the last call.
+  ///
+  /// The module emitter walks the *main file's* declarations, which is right
+  /// for procedures — nobody wants every inline function in every header
+  /// lowered — but wrong for types: a `struct` declared in a header and used
+  /// by the code here is a type the checkers need. Draining this after the
+  /// walk declares exactly the types the module actually refers to.
+  std::vector<const clang::RecordDecl *> takeNamedRecords() {
+    return std::move(Named);
+  }
+
 private:
   clang::ASTContext &Ctx;
   std::unique_ptr<clang::MangleContext> Mangler;
+  std::vector<const clang::RecordDecl *> Named;
 };
 
 } // namespace qed

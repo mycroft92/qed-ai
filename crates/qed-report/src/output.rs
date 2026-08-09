@@ -35,7 +35,7 @@ struct Report<'a> {
     schema_version: u32,
     tool: &'a ToolInfo,
     results: Vec<Result_<'a>>,
-    summary: Summary,
+    summary: Summary<'a>,
 }
 
 /// An issue plus the source it is about.
@@ -56,9 +56,13 @@ struct Result_<'a> {
 }
 
 #[derive(Serialize)]
-struct Summary {
+struct Summary<'a> {
     total: usize,
     deduplicated: usize,
+    /// What the run could not look at. A machine consumer needs this for the
+    /// same reason a human does: a result set means nothing without knowing
+    /// what it was drawn from.
+    coverage: &'a crate::Coverage,
 }
 
 /// One JSON object for the whole run, pretty-printed so it diffs usefully.
@@ -90,6 +94,7 @@ pub fn json_with_source(log: &IssueLog, tool: &ToolInfo, sources: &mut SourceMap
         summary: Summary {
             total: log.len(),
             deduplicated: log.deduplicated(),
+            coverage: log.coverage(),
         },
     };
     // The types below are all plain data; serialization cannot fail, but the
@@ -142,6 +147,10 @@ fn render(log: &IssueLog, tool: &ToolInfo, sources: &mut SourceMap, quote: bool)
 
     if log.is_empty() {
         let _ = writeln!(out, "No issues found.");
+        // Especially here. "No issues found" over code the analyzer never read
+        // is the one output that most needs qualifying, because it is
+        // indistinguishable from a clean result.
+        render_coverage(&mut out, log);
         return out;
     }
 
@@ -218,7 +227,44 @@ fn render(log: &IssueLog, tool: &ToolInfo, sources: &mut SourceMap, quote: bool)
             log.deduplicated()
         );
     }
+    render_coverage(&mut out, log);
     out
+}
+
+#[cfg(test)]
+mod coverage_output_tests {
+    use super::*;
+    use crate::Coverage;
+
+    fn tool() -> ToolInfo {
+        ToolInfo { name: "qed", version: "0", commit: "abc", dirty: false }
+    }
+
+    #[test]
+    fn a_clean_run_over_unread_code_says_so() {
+        // The whole point. "No issues found." over a procedure the frontend
+        // refused is indistinguishable from a clean result, and that is the
+        // one output most in need of qualification.
+        let mut log = IssueLog::new();
+        log.set_coverage(Coverage {
+            analyzed: 3,
+            without_body: 1,
+            called_without_body: vec!["vendor_read".to_string()],
+            modelled: 0,
+        });
+        let out = text(&log, &tool());
+        assert!(out.contains("No issues found."), "{out}");
+        assert!(out.contains("what was not analyzed"), "{out}");
+        assert!(out.contains("vendor_read"), "{out}");
+    }
+
+    #[test]
+    fn a_clean_run_over_code_it_could_read_stays_quiet() {
+        let log = IssueLog::new();
+        let out = text(&log, &tool());
+        assert!(out.contains("No issues found."), "{out}");
+        assert!(!out.contains("what was not analyzed"), "{out}");
+    }
 }
 
 #[cfg(test)]
@@ -284,5 +330,64 @@ mod tests {
     #[test]
     fn an_empty_log_says_so() {
         assert!(text(&IssueLog::new(), &tool()).contains("No issues"));
+    }
+}
+
+/// What the run could not look at.
+///
+/// Printed after the findings, and after "No issues found." in particular —
+/// that line is the one most in need of qualification, since a clean report
+/// over unread code looks exactly like a clean report over read code.
+///
+/// Deliberately quiet when there is nothing to say. Every program calls
+/// `malloc` and `printf`, and listing them on every run would train readers to
+/// skip the section that matters. Only procedures **called from analyzed
+/// code** are named, because an unused declaration costs nothing.
+fn render_coverage(out: &mut String, log: &IssueLog) {
+    let coverage = log.coverage();
+    if !coverage.is_noteworthy() {
+        return;
+    }
+
+    let _ = writeln!(out, "\nwhat was not analyzed");
+    let _ = writeln!(
+        out,
+        "  {} of {} procedures had a body",
+        coverage.analyzed,
+        coverage.total()
+    );
+
+    if coverage.modelled > 0 {
+        let _ = writeln!(
+            out,
+            "  {} procedure{} described by a model rather than by source",
+            coverage.modelled,
+            if coverage.modelled == 1 { "" } else { "s" }
+        );
+    }
+
+    if !coverage.called_without_body.is_empty() {
+        let called = &coverage.called_without_body;
+        let _ = writeln!(
+            out,
+            "  {} called procedure{} had no body, so nothing was concluded about {}:",
+            called.len(),
+            if called.len() == 1 { "" } else { "s" },
+            if called.len() == 1 { "it" } else { "them" }
+        );
+        // A long tail helps nobody; the first names plus a count is enough to
+        // tell whether the gap is libc or your own code.
+        for name in called.iter().take(10) {
+            let _ = writeln!(out, "      {name}");
+        }
+        if called.len() > 10 {
+            let _ = writeln!(out, "      ... and {} more", called.len() - 10);
+        }
+        let _ = writeln!(
+            out,
+            "  a call to one of these is treated as unknown: it may do anything,\n  \
+             so findings that depend on what it does were not reported.\n  \
+             `--models <dir>` describes them (docs/MODELS.md)."
+        );
     }
 }

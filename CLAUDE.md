@@ -323,6 +323,32 @@ and full C++ support requires the real `clang::Stmt`/`clang::Decl` hierarchy.
 lowering decisions that need program-wide knowledge, no cleverness. If C++ is
 doing something a Rust crate could do, move it.
 
+### Coverage is measured, not assumed
+
+Lowering is all-or-nothing per procedure: a construct the walker cannot model
+abandons the body, and the emitter writes a bodiless `declare`. That is the
+right call — a body with a hole in it would be worse — but it has a failure
+mode worth stating plainly:
+
+> **A refused procedure is invisible to every checker, and the run still exits
+> 0.** Not a false positive. No answer at all, reported as success.
+
+A frontend's own fixtures cannot find this. They are written in the vocabulary
+of what the lowering already supports, so they pass forever while half of real
+code is skipped. Only code nobody here wrote can find it: string literals,
+enum constants, aggregate initializers and `static` locals were each removing
+whole files from analysis, and every one was found by running over a real
+library rather than by reading the code.
+
+So `benchmarks/` is part of the frontend's contract, not a nicety. It lowers
+six pinned real-world C corpora and reports **coverage** — procedures with a
+body over procedures attempted — against checked-in baselines. The failure
+histogram underneath is the frontend worklist, ordered by how many procedures
+each missing construct actually costs.
+
+Baselines are a ratchet. A change that lowers coverage needs a reason in the
+commit message.
+
 ---
 
 ## Conventions

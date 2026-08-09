@@ -73,7 +73,7 @@ public:
       Out << ".source = " << quote(MainFile->tryGetRealPathName().str()) << "\n";
 
     for (Decl *D : Ctx.getTranslationUnitDecl()->decls()) {
-      if (!fromMainFile(D))
+      if (!inThisUnit(D))
         continue;
       if (auto *RD = dyn_cast<RecordDecl>(D))
         emitRecord(RD);
@@ -87,12 +87,39 @@ public:
         for (FunctionDecl *Spec : FTD->specializations())
           emitDeclaration(Spec);
     }
+
+    // Types the code refers to but did not declare here — chiefly anything
+    // from a header. Last, because the walk above is what discovers them.
+    emitReferencedRecords();
   }
 
 private:
-  bool fromMainFile(const Decl *D) const {
+  /// Is this declaration part of the code under analysis?
+  ///
+  /// Everything the compiler was given for this translation unit is, and that
+  /// includes the project's own headers. Filtering to the *main file* was the
+  /// obvious rule and the wrong one: a single-header library defines all its
+  /// functions in the header, and `static inline` helpers in project headers
+  /// are ordinary style in embedded C. Under the main-file rule `stb_sprintf`
+  /// lowered to zero procedures — not badly, but to nothing at all.
+  ///
+  /// The line that actually matters is the *system* header, which is where the
+  /// standard library lives. Lowering that would mean dragging the whole of
+  /// libc++ in behind one `#include <string>`, and it is not the code anyone
+  /// asked to analyze.
+  ///
+  /// Note what this does not solve: a `static` function in a header is a
+  /// *different function* in each translation unit that includes it, and a
+  /// non-static inline one is the same function lowered repeatedly. Both need
+  /// translation-unit identity in `Procname` to be distinguished, so for now
+  /// several units covering the same header produce colliding names. Within a
+  /// unit — which is what the plugin is given — this is exactly right.
+  bool inThisUnit(const Decl *D) const {
     auto &SM = Ctx.getSourceManager();
-    return SM.isWrittenInMainFile(SM.getExpansionLoc(D->getLocation()));
+    SourceLocation Loc = SM.getExpansionLoc(D->getLocation());
+    if (Loc.isInvalid())
+      return false;
+    return !SM.isInSystemHeader(Loc);
   }
 
   std::string locOf(SourceLocation SLoc) {
@@ -102,23 +129,56 @@ private:
     return locSuffix(PLoc.getLine(), PLoc.getColumn());
   }
 
-  void emitRecord(RecordDecl *RD) {
+  /// Types the module refers to but does not declare in its own file.
+  ///
+  /// Emitted after the main walk, and iterated to a fixpoint because declaring
+  /// one record names the types of its fields, which may reach further records
+  /// still. `WithBodies=false`: a header's record contributes its shape to the
+  /// `Tenv`, not the bodies of its inline methods — lowering those would drag
+  /// in the whole of libc++ behind a single `std::string`.
+  void emitReferencedRecords() {
+    for (unsigned Round = 0; Round != 8; ++Round) {
+      std::vector<const RecordDecl *> Pending = Types.takeNamedRecords();
+      bool Progress = false;
+      for (const RecordDecl *RD : Pending)
+        if (!EmittedRecords.count(RD->getCanonicalDecl())) {
+          emitRecord(const_cast<RecordDecl *>(RD), /*WithBodies=*/false);
+          Progress = true;
+        }
+      if (!Progress)
+        return;
+    }
+  }
+
+  void emitRecord(RecordDecl *RD, bool WithBodies = true) {
     if (!RD->isCompleteDefinition() || RD->isUnion())
+      return;
+    if (!EmittedRecords.insert(RD->getCanonicalDecl()).second)
       return;
     std::string Name = Types.recordName(RD);
     if (Name.empty())
       return;
 
+    // A lambda's closure class has one unnamed field per capture. QED does not
+    // lower a lambda to its closure *class* — it lowers to the IR's own
+    // first-class closure, whose captures live on the value (see
+    // `FunctionLowering::lambda`). So those fields describe a representation
+    // this IR does not use, and the record exists only to name the type its
+    // call operator hangs off.
+    const auto *CXXDecl = dyn_cast<CXXRecordDecl>(RD);
+    bool IsLambda = CXXDecl && CXXDecl->isLambda();
+
     std::string Body;
-    for (const FieldDecl *Field : RD->fields()) {
-      std::string Ty = Types.lower(Field->getType());
-      if (Ty.empty() || Field->getName().empty()) {
-        llvm::errs() << "qed: skipping type `" << Name << "`: field `"
-                     << Field->getName() << "` has an unsupported type\n";
-        return;
+    if (!IsLambda)
+      for (const FieldDecl *Field : RD->fields()) {
+        std::string Ty = Types.lower(Field->getType());
+        if (Ty.empty() || Field->getName().empty()) {
+          llvm::errs() << "qed: skipping type `" << Name << "`: field `"
+                       << Field->getName() << "` has an unsupported type\n";
+          return;
+        }
+        Body += "  " + Field->getName().str() + " : " + Ty + ";\n";
       }
-      Body += "  " + Field->getName().str() + " : " + Ty + ";\n";
-    }
 
     std::string Supers;
     std::vector<const CXXMethodDecl *> Methods;
@@ -146,9 +206,10 @@ private:
 
     // Methods defined inside the class body are children of the record, not of
     // the translation unit, so they are emitted here.
-    for (const CXXMethodDecl *M : Methods)
-      if (M->isThisDeclarationADefinition() && M->hasBody())
-        emitFunction(const_cast<CXXMethodDecl *>(M));
+    if (WithBodies)
+      for (const CXXMethodDecl *M : Methods)
+        if (M->isThisDeclarationADefinition() && M->hasBody())
+          emitFunction(const_cast<CXXMethodDecl *>(M));
   }
 
   void emitGlobal(VarDecl *VD) {
@@ -160,14 +221,27 @@ private:
                    << "`: unsupported type\n";
       return;
     }
-    Out << "\nglobal @" << VD->getName() << " : " << Ty
+    Out << "\nglobal @" << FunctionLowering::globalName(VD) << " : " << Ty
         << locOf(VD->getLocation()) << "\n";
+  }
+
+  /// Declare the `static` locals of the procedure just lowered.
+  ///
+  /// They are emitted *before* the `define` that uses them so the module reads
+  /// in declaration order, and drained unconditionally: a body that failed to
+  /// lower references nothing, so its statics would be dead declarations and
+  /// would otherwise leak into the next procedure's output.
+  void emitPendingStatics(bool Keep) {
+    for (const VarDecl *VD : Functions.takePendingStatics())
+      if (Keep)
+        emitGlobal(const_cast<VarDecl *>(VD));
   }
 
   void emitFunction(FunctionDecl *FD) {
     if (FD->isThisDeclarationADefinition() && FD->hasBody()) {
       std::string Text = Functions.lower(FD);
       if (!Text.empty()) {
+        emitPendingStatics(/*Keep=*/true);
         Out << "\n" << Text;
         emitPendingLambdas();
         return;
@@ -175,6 +249,7 @@ private:
       // A lambda met before the body was abandoned still has a call operator
       // worth emitting; drop it rather than emitting half a closure.
       Functions.takePendingLambdas();
+      emitPendingStatics(/*Keep=*/false);
       // Honest fallback: a procedure with no body says "this module does not
       // know what this does", which is exactly the situation.
       Out << "\n// " << FD->getNameAsString() << ": " << Functions.failureReason()
@@ -255,6 +330,9 @@ private:
   llvm::raw_ostream &Out;
   TypeLowering Types;
   FunctionLowering Functions;
+  /// Records already written out, so a type reached by several routes — a
+  /// field, a base, a formal — is declared exactly once.
+  std::set<const TagDecl *> EmittedRecords;
   std::set<std::string> Declared;
   std::set<const CXXRecordDecl *> Emitted;
 };

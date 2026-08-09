@@ -30,6 +30,13 @@ static std::string sanitize(llvm::StringRef Text) {
 std::string TypeLowering::recordName(const RecordDecl *RD) {
   if (!RD)
     return {};
+  // Remember it. A type the code refers to belongs in the `Tenv` whether or
+  // not it was *declared* in the main file — a struct from a header is still
+  // the struct whose fields the checkers reason about. Recording it here
+  // catches every route by which a type can be reached, because naming one is
+  // unavoidable for anything that ends up in the IR.
+  if (RD->isCompleteDefinition())
+    Named.push_back(RD);
   if (const auto *TD = RD->getTypedefNameForAnonDecl())
     return TD->getName().str();
   if (!RD->getName().empty())
