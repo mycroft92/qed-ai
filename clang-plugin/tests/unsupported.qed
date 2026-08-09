@@ -3,7 +3,7 @@
 
 declare gnu_elvis(&a : i32) : i32 !8:5
 
-declare variadic(&n : i32) : i32 !10:5
+declare variadic(&n : i32) : i32 !12:5
 
 define fine(&a : i32) : i32 !14:5 {
   #entry [start]:

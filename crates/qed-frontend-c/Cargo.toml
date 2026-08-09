@@ -1,0 +1,12 @@
+[package]
+name = "qed-frontend-c"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "Drives the Clang plugin: one compile command in, textual IR out."
+
+[dependencies]
+thiserror.workspace = true
+tracing.workspace = true

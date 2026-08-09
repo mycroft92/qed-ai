@@ -11,6 +11,8 @@
 //! instrumented afterwards.
 
 mod analyze;
+mod build;
+mod spec;
 mod diagnostic;
 mod logging;
 mod version;
@@ -27,6 +29,14 @@ commands:
       parse each file, report well-formedness problems
         --print        write the canonical form of each file to stdout
         --errors-only  report only errors, not warnings
+
+  build --spec <spec.json> [--jobs <n>] [--stop-on-error]
+      lower every compile command in the spec to textual IR
+
+      Phase one. Needs the toolchain, the headers and the exact build flags,
+      so it runs where the build ran. It writes one `.qed` per unit and
+      analyzes nothing. Phase two (`analyze --spec`) needs only those files,
+      so it can run on another machine days later.
 
   analyze [options] <file.qed>...
       run checkers and report findings
@@ -75,6 +85,15 @@ mod exit {
     pub fn tool_error() -> ExitCode {
         ExitCode::from(2)
     }
+    /// A malformed command line. Same code as a tool error: in both cases the
+    /// run did not happen, which is what a caller needs to distinguish from a
+    /// clean result.
+    pub fn usage() -> ExitCode {
+        ExitCode::from(2)
+    }
+    pub fn clean() -> ExitCode {
+        CLEAN
+    }
 }
 
 fn main() -> ExitCode {
@@ -102,6 +121,7 @@ fn main() -> ExitCode {
 
     match args.first().map(String::as_str) {
         Some("check") => check(&args[1..]),
+        Some("build") => build::run(&args[1..], &options),
         Some("analyze") => analyze::run(&args[1..], &options),
         Some("checkers") => checkers(&args[1..]),
         Some("findings") => findings(&args[1..]),

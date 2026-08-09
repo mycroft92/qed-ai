@@ -32,6 +32,18 @@ impl IssueLog {
         self.coverage = coverage;
     }
 
+    /// Say which artifact these findings were found in.
+    ///
+    /// Set after an artifact's analysis rather than at report time, because
+    /// the artifact is the *scope the analysis ran in* — the same procedure
+    /// analyzed under two artifacts is two analyses, and a finding from one of
+    /// them is not evidence about the other.
+    pub fn tag_artifact(&mut self, artifact: &str) {
+        for issue in &mut self.issues {
+            issue.artifacts = vec![artifact.to_string()];
+        }
+    }
+
     /// Record a finding. Returns whether it was new.
     pub fn report(&mut self, issue: Issue) -> bool {
         if !self.seen.insert(issue.dedup_key()) {

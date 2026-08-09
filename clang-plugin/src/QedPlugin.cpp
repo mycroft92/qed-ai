@@ -287,6 +287,19 @@ private:
   }
 
   void emitDeclaration(FunctionDecl *FD) {
+    // A prototype in a header and a definition in the `.c` file are the same
+    // procedure. Now that the whole translation unit is walked, both are
+    // visible, and emitting the prototype as well would put a bodiless
+    // `declare` next to the `define` — which reads as "this module does not
+    // know what this does" about a procedure it has fully lowered.
+    // `Definition != FD` matters: when a body is *refused*, `emitFunction`
+    // falls through to here with the definition itself, and that bodiless
+    // `declare` is exactly what should be emitted. Only a separate prototype
+    // is redundant.
+    if (const FunctionDecl *Definition = FD->getDefinition();
+        Definition && Definition != FD && inThisUnit(Definition))
+      return;
+
     std::string RetTy = Types.lower(FD->getReturnType());
     if (RetTy.empty()) {
       llvm::errs() << "qed: dropping `" << FD->getName()
