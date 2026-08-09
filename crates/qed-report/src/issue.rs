@@ -112,6 +112,67 @@ impl TraceStep {
     }
 }
 
+/// Something the analysis could not determine, and what it assumed instead.
+///
+/// Every variant is a place a finding could go wrong. Together they are the
+/// answer to the question a customer actually asks — not "how does the
+/// analyzer work" but "why did it say *this*, here".
+#[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum Approximation {
+    /// A variable's address escaped, so it is opaque to a non-relational
+    /// domain and was treated conservatively.
+    AddressTaken { variable: String },
+    /// A call whose target is not statically known — a function pointer, a
+    /// virtual dispatch, a closure in a variable. Its effects are unknown.
+    UnresolvedCall {
+        #[serde(serialize_with = "serialize_loc")]
+        at: Loc,
+    },
+    /// A callee was named but had no summary: not analyzed, or analyzed and
+    /// silent. Treated as unknown, never as harmless.
+    MissingSummary { callee: String },
+    /// A loop invariant was widened, so the values here are weaker than the
+    /// program guarantees. The commonest cause of a false positive inside a
+    /// loop.
+    WidenedLoop {
+        #[serde(serialize_with = "serialize_loc")]
+        at: Loc,
+    },
+    /// The fixpoint hit its iteration limit. Everything derived from it is a
+    /// guess; a checker should normally refuse to report at all.
+    NonConvergent,
+    /// The run did not see everything it needed — a partial capture, a
+    /// translation unit that failed to lower, a cache from another build.
+    IncompleteInput { reason: String },
+}
+
+impl fmt::Display for Approximation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Approximation::AddressTaken { variable } => write!(
+                f,
+                "`{variable}` has its address taken, so its value is tracked conservatively"
+            ),
+            Approximation::UnresolvedCall { at } => {
+                write!(f, "the call at {at} has no statically known target")
+            }
+            Approximation::MissingSummary { callee } => {
+                write!(f, "`{callee}` has no summary; its effects are unknown")
+            }
+            Approximation::WidenedLoop { at } => {
+                write!(f, "the loop at {at} was widened, weakening what is known inside it")
+            }
+            Approximation::NonConvergent => {
+                f.write_str("the analysis did not reach a fixpoint")
+            }
+            Approximation::IncompleteInput { reason } => {
+                write!(f, "the run had incomplete input: {reason}")
+            }
+        }
+    }
+}
+
 /// A finding.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
 pub struct Issue {
@@ -131,6 +192,15 @@ pub struct Issue {
     /// How the finding was arrived at. May be empty, but a checker that can
     /// produce one and does not is failing rule 8.
     pub trace: Vec<TraceStep>,
+    /// Every place the analysis gave up precision on the way to this finding.
+    ///
+    /// This is the field a wrong verdict is diagnosed from. A finding is wrong
+    /// because some approximation was too coarse; listing the approximations
+    /// that actually applied turns "why did it say that?" from a debugging
+    /// session into a reading exercise. Empty means the checker claims the
+    /// answer rests on nothing it knowingly gave up.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub approximations: Vec<Approximation>,
 }
 
 impl Issue {
@@ -152,12 +222,53 @@ impl Issue {
             soundness,
             artifacts: vec![crate::DEFAULT_ARTIFACT.to_string()],
             trace: Vec::new(),
+            approximations: Vec::new(),
         }
     }
 
     pub fn with_trace(mut self, trace: Vec<TraceStep>) -> Issue {
         self.trace = trace;
         self
+    }
+
+    /// Record what the analysis gave up on the way to this finding.
+    pub fn with_approximations(mut self, approximations: Vec<Approximation>) -> Issue {
+        self.approximations = approximations;
+        self
+    }
+
+    /// A short, stable handle for this finding.
+    ///
+    /// The point is support. When someone says "the warning on line 42 is
+    /// wrong", the first two questions are *which* warning and *which* run,
+    /// and a file-and-line is neither unique nor stable. This is: the same
+    /// finding gets the same id on any machine, from any build, in any order,
+    /// because it is a hash of what the finding *is* rather than of where it
+    /// landed in a list.
+    ///
+    /// Deliberately **excludes** the line number. A finding that moves down
+    /// the file because something above it grew is the same finding, and a
+    /// support ticket about it should not be invalidated by an unrelated edit.
+    /// The procedure, the checker, the issue type and the message are what
+    /// identify it.
+    pub fn id(&self) -> String {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut eat = |bytes: &[u8]| {
+            for byte in bytes {
+                hash ^= *byte as u64;
+                hash = hash.wrapping_mul(0x1000_0000_01b3);
+            }
+        };
+        eat(self.checker.as_bytes());
+        eat(&[0]);
+        eat(self.issue_type.id.as_bytes());
+        eat(&[0]);
+        eat(self.procedure.to_string().as_bytes());
+        eat(&[0]);
+        eat(self.message.as_bytes());
+        // Twelve hex digits: short enough to read out over a call, wide enough
+        // that a collision within one report is not a practical worry.
+        format!("{hash:012x}")[..12].to_string()
     }
 
     /// The key two findings must agree on to be considered the same.

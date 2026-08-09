@@ -62,6 +62,10 @@ struct Options {
     /// Ignore what the cache holds and analyze everything, then rewrite it.
     /// The nightly full build.
     rebuild: bool,
+    /// Write a support bundle here — see `diagnostic.rs`.
+    diagnostic: Option<PathBuf>,
+    /// Show why one finding was reported, named by its stable id.
+    explain: Option<String>,
     /// Fail rather than silently doing a full analysis when the cache turns
     /// out to be empty. Without this a cache miss inside a PR job becomes a
     /// forty-minute run, which is how people end up switching the check off.
@@ -136,6 +140,20 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
                 at += 1;
             }
             "--sequential" => options.sequential = true,
+            "--diagnostic" => {
+                let Some(path) = value("--diagnostic") else {
+                    return exit::tool_error();
+                };
+                options.diagnostic = Some(PathBuf::from(path));
+                at += 1;
+            }
+            "--explain" => {
+                let Some(id) = value("--explain") else {
+                    return exit::tool_error();
+                };
+                options.explain = Some(id);
+                at += 1;
+            }
             "--rebuild" => options.rebuild = true,
             "--require-warm" => options.require_warm = true,
             "--cache" => {
@@ -316,6 +334,13 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
         Format::Json => qed_report::json_with_source(&log, &tool, &mut sources),
     };
 
+    // `--explain` answers one question, so it replaces the report rather than
+    // adding to it: someone asking why finding X was raised does not want the
+    // other four hundred.
+    if let Some(wanted) = &options.explain {
+        return explain(&log, &tool, wanted, &mut sources);
+    }
+
     match &options.out {
         Some(path) => {
             if let Err(error) = std::fs::write(path, &rendered) {
@@ -326,6 +351,32 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
             info!(path = %path.display(), "report written");
         }
         None => print!("{rendered}"),
+    }
+
+    if let Some(path) = &options.diagnostic {
+        let bundle = crate::diagnostic::Bundle {
+            tool: &tool,
+            units: modules
+                .iter()
+                .zip(&spec.units)
+                .map(|(_, unit)| crate::diagnostic::Unit {
+                    path: unit.path.display().to_string(),
+                    ir: std::fs::read_to_string(&unit.path).unwrap_or_default(),
+                })
+                .collect(),
+            report_text: qed_report::text_with_source(&log, &tool, &mut sources),
+            report_json: qed_report::json_with_source(&log, &tool, &mut sources),
+            checkers: checkers.iter().map(|c| c.name).collect(),
+            findings: log.len(),
+        };
+        match bundle.write(path) {
+            Ok(written) => eprintln!("qed: diagnostic bundle written to {}", written.display()),
+            Err(error) => {
+                error!(%error, "cannot write the diagnostic bundle");
+                eprintln!("qed: {error}");
+                return exit::tool_error();
+            }
+        }
     }
 
     info!(
@@ -521,4 +572,89 @@ fn seed_cache(
         }
     }
     info!(procedures = written, "cache written");
+}
+
+/// Answer "why was this reported?" for one finding, named by its stable id.
+///
+/// The id rather than a file and line, because a line moves and an id does
+/// not — a support thread that starts "the warning at foo.c:42" is already
+/// ambiguous by the time anyone edits foo.c.
+fn explain(
+    log: &qed_report::IssueLog,
+    tool: &ToolInfo,
+    wanted: &str,
+    sources: &mut qed_report::SourceMap,
+) -> ExitCode {
+    let issues = log.issues();
+    let Some(issue) = issues.iter().find(|issue| issue.id() == wanted) else {
+        error!(id = wanted, "no such finding");
+        eprintln!("qed: no finding with id `{wanted}` in this run.");
+        if issues.is_empty() {
+            eprintln!("     This run reported nothing at all.");
+        } else {
+            eprintln!("     Ids in this run:");
+            for issue in issues.iter().take(20) {
+                eprintln!("       {}  {}", issue.id(), issue.message);
+            }
+            if issues.len() > 20 {
+                eprintln!("       ... and {} more", issues.len() - 20);
+            }
+        }
+        eprintln!(
+            "\n     An id is stable across runs and machines, but only for the same\n     \
+             finding — if the code changed, it may genuinely be gone."
+        );
+        return exit::tool_error();
+    };
+
+    println!("finding {}", issue.id());
+    println!("  checker    {} [{}]", issue.checker, issue.issue_type.id);
+    println!("  severity   {}", issue.issue_type.severity);
+    println!("  soundness  {}", issue.soundness);
+    println!("  procedure  {}", issue.procedure);
+    println!("  at         {}", issue.loc);
+    println!("  artifacts  {}", issue.artifacts.join(", "));
+    println!("\n  {}", issue.message);
+
+    if let Some(snippet) = sources.snippet(&issue.loc, &issue.message, 2) {
+        println!();
+        for line in snippet.lines() {
+            println!("  {line}");
+        }
+    }
+
+    if !issue.trace.is_empty() {
+        println!("\nhow it got there");
+        for (step, entry) in issue.trace.iter().enumerate() {
+            println!("  {}. {}: {}", step + 1, entry.loc, entry.message);
+            if let Some(line) = sources.line(&entry.loc) {
+                println!("       {}", line.trim());
+            }
+        }
+    }
+
+    // The part a wrong verdict is actually diagnosed from.
+    println!("\nwhat the analysis had to assume");
+    if issue.approximations.is_empty() {
+        println!("  nothing — the checker claims this rests on no approximation it");
+        println!("  knowingly made. If the verdict is still wrong, the bug is in the");
+        println!("  checker or the lowering rather than in a lost precision.");
+    } else {
+        for approximation in &issue.approximations {
+            println!("  - {approximation}");
+        }
+        println!("\n  A wrong verdict is usually one of these having been too coarse.");
+    }
+
+    println!(
+        "\nreported by {} {} ({}{})",
+        tool.name,
+        tool.version,
+        &tool.commit[..tool.commit.len().min(12)],
+        if tool.dirty { ", dirty tree" } else { "" }
+    );
+    println!("\nto see the analysis step by step:");
+    println!("  qed --trace {} analyze --checkers {} <the same inputs>", issue.procedure, issue.checker);
+
+    exit::CLEAN
 }

@@ -229,6 +229,8 @@ broken.
 | `--require-warm` | Fail if the cache is empty rather than doing a full run |
 | `--jobs <n>` | Worker threads (default: available cores) |
 | `--sequential` | One component at a time |
+| `--explain <id>` | Why one finding was reported |
+| `--diagnostic <path>` | Write a support bundle |
 
 `--sequential` changes execution order, never findings. Output is sorted before
 rendering, so parallel runs are byte-identical to sequential ones and diffable
@@ -252,6 +254,105 @@ Machine output on stdout, diagnostics and logs on stderr, always. So
 `qed analyze --format json > findings.json` is correct with no further thought.
 
 ---
+
+## Diagnosing a wrong verdict
+
+Every finding carries a **stable id** — a hash of what the finding is, not
+where it landed — so it survives reruns, machines, and edits elsewhere in the
+file:
+
+```
+reader.c:7:10: error: this pointer is null here and is dereferenced
+    null-deref [null-dereference] in read_setting (heuristic)  id daa83bb9fadd
+```
+
+### `--explain <id>`
+
+```bash
+qed analyze --explain daa83bb9fadd build/*.qed
+```
+
+```
+finding 34df3f409b9f
+  checker    null-deref [null-dereference]
+  soundness  heuristic
+  procedure  mixed
+  at         approx.c:9:10
+
+  this pointer is null here and is dereferenced
+
+   8 |   use_ptr(&guard);
+   9 |   return *p;
+     |          ^ this pointer is null here and is dereferenced
+
+how it got there
+  1. approx.c:9:10: dereferenced here, and every path reaching it leaves the pointer null
+
+what the analysis had to assume
+  - `unknown_alloc` has no summary; its effects are unknown
+  - `use_ptr` has no summary; its effects are unknown
+  - `guard` has its address taken, so its value is tracked conservatively
+
+  A wrong verdict is usually one of these having been too coarse.
+```
+
+That last section is the point. A false positive is always some approximation
+having been too coarse, so the approximations that *actually applied* to this
+finding are recorded during the analysis and reported with it. They also appear
+under `this rests on:` in the ordinary report — a reader who disagrees with a
+finding should not have to ask anyone what the analyzer assumed.
+
+| Approximation | Means |
+|---|---|
+| `address-taken` | The variable's address escaped, so its value is tracked conservatively |
+| `missing-summary` | A callee had no summary; its effects are unknown |
+| `unresolved-call` | A call with no statically known target |
+| `widened-loop` | A loop invariant was widened — the usual cause of a false positive in a loop |
+| `non-convergent` | The fixpoint hit its limit; everything derived from it is a guess |
+| `incomplete-input` | The run did not see everything it needed |
+
+### `--diagnostic <path>` — the support bundle
+
+When the explanation is not enough and someone else has to look, this packages
+the analyzer's input *and* output together:
+
+```bash
+qed analyze --diagnostic ./bundle build/*.qed        # a directory, to read
+qed analyze --diagnostic bundle.json.gz build/*.qed  # one file, to send
+```
+
+```
+bundle/
+  manifest.json   which analyzer build ran, how it was invoked, when
+  report.txt      the findings as the user saw them
+  report.json     the same, with the stable id per finding
+  ir/*.qed        the exact IR that was analyzed
+  README.txt      how to replay it
+```
+
+The `ir/` directory is what makes it reproducible: it is precisely what the
+analyzer read, so the run can be repeated anywhere.
+
+```bash
+cd bundle && qed analyze ir/*.qed          # same findings, same ids
+qed analyze --explain <id> ir/*.qed
+```
+
+That usually matters more than it sounds, because **source often cannot be
+shared and IR often can** — it has already discarded comments and preprocessor
+text, and it is what the analyzer actually reasoned about.
+
+The `.gz` form is one self-describing JSON document with the IR inlined, for
+sending: IR is repetitive text and compresses by roughly 3–4×, which beats a
+support thread asking for one more file at a time.
+
+### Step by step
+
+When you want the analysis itself rather than its conclusion:
+
+```bash
+qed --trace read_setting analyze build/*.qed
+```
 
 ## Understanding a finding
 

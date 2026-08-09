@@ -45,6 +45,8 @@ struct Report<'a> {
 /// read the report the file may not be where the analyzer found it.
 #[derive(Serialize)]
 struct Result_<'a> {
+    /// Stable across runs and machines, so a support ticket can name one.
+    id: String,
     #[serde(flatten)]
     issue: &'a Issue,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -70,6 +72,7 @@ pub fn json_with_source(log: &IssueLog, tool: &ToolInfo, sources: &mut SourceMap
         .issues()
         .into_iter()
         .map(|issue| Result_ {
+            id: issue.id(),
             source_line: sources.line(&issue.loc).map(|l| l.trim_end().to_string()),
             trace_source: issue
                 .trace
@@ -152,8 +155,12 @@ fn render(log: &IssueLog, tool: &ToolInfo, sources: &mut SourceMap, quote: bool)
         );
         let _ = writeln!(
             out,
-            "    {} [{}] in {} ({})",
-            issue.checker, issue.issue_type.id, issue.procedure, issue.soundness
+            "    {} [{}] in {} ({})  id {}",
+            issue.checker,
+            issue.issue_type.id,
+            issue.procedure,
+            issue.soundness,
+            issue.id()
         );
 
         if quote {
@@ -178,6 +185,17 @@ fn render(log: &IssueLog, tool: &ToolInfo, sources: &mut SourceMap, quote: bool)
             for step in &issue.trace {
                 let indent = "    ".repeat(step.depth as usize + 2);
                 let _ = writeln!(out, "{indent}{}: {}", short(&step.loc), step.message);
+            }
+        }
+
+        // The approximations are why a verdict can be wrong, so they are shown
+        // with the verdict rather than hidden behind a flag. A reader who
+        // disagrees with a finding should be able to see, without asking
+        // anyone, what the analysis had to assume to reach it.
+        if !issue.approximations.is_empty() {
+            let _ = writeln!(out, "\n    this rests on:");
+            for approximation in &issue.approximations {
+                let _ = writeln!(out, "      - {approximation}");
             }
         }
         let _ = writeln!(out);

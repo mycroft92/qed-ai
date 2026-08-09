@@ -31,10 +31,11 @@
 use qed_absint::cfg::{Forward, ProcCfg};
 use qed_absint::combinators::{Flat, Lifted, MapDomain, Pair};
 use qed_absint::domain::HasTop;
+use qed_absint::domains::scalar::escaping_places;
 use qed_absint::fixpoint;
 use qed_absint::transfer::TransferFunctions;
 use qed_ir::{Const, Exp, Ident, Instr, Loc, NodeId, Procdesc, Pvar, Terminator};
-use qed_report::{Issue, IssueLog, IssueType, Severity, Soundness, TraceStep};
+use qed_report::{Approximation, Issue, IssueLog, IssueType, Severity, Soundness, TraceStep};
 use qed_summaries::{ProcId, SummaryKind, SummaryStore};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -90,11 +91,21 @@ impl Checker for NullDeref {
         let _entered = span.enter();
 
         let cfg = Forward::new(proc);
+        let escaping = escaping_places(proc);
         let transfer: NullTransfer<Forward> = NullTransfer {
             callees: callee_returns(proc, summaries),
+            escaping: all_locals(proc)
+                .into_iter()
+                .filter(|pvar| escaping.contains(pvar))
+                .collect(),
             locals: all_locals(proc),
             marker: PhantomData,
         };
+        // What this procedure's analysis had to guess at. Attached to every
+        // finding it produces, because a wrong verdict is always some
+        // approximation having been too coarse, and the reader should not have
+        // to reconstruct which.
+        let approximations = approximations_of(proc, &transfer);
         let invariants = fixpoint::analyze(&transfer, &cfg);
 
         if !invariants.converged() {
@@ -109,7 +120,7 @@ impl Checker for NullDeref {
             let Some(pre) = invariants.pre(node) else {
                 continue;
             };
-            report_node(proc, &cfg, node, pre, &transfer, log);
+            report_node(proc, &cfg, node, pre, &transfer, &approximations, log);
         }
 
         let summary = summarize(proc, &cfg, &invariants, &transfer);
@@ -126,6 +137,9 @@ struct NullTransfer<C> {
     callees: HashMap<qed_ir::Procname, NullReturn>,
     /// Every local and formal, so the initial state can bind them all.
     locals: Vec<Pvar>,
+    /// Of those, the ones whose address escaped. Only these can be written by
+    /// a callee or through a pointer, so only these have to be forgotten.
+    escaping: Vec<Pvar>,
     marker: PhantomData<fn() -> C>,
 }
 
@@ -187,7 +201,7 @@ impl<C> NullTransfer<C> {
                     // A store through a pointer may hit anything this analysis
                     // tracks, so everything it knows about locals is dropped.
                     // Sound, blunt, and correct until there is a heap domain.
-                    _ => Pair::new(state.first.clone(), self.forget_locals()),
+                    _ => Pair::new(state.first.clone(), self.forget_escaping(&state.second)),
                 }
             }
             Instr::Call { ret, callee, .. } => {
@@ -201,11 +215,10 @@ impl<C> NullTransfer<C> {
                     },
                     _ => Nullness::top(),
                 };
+                let vars = self.forget_escaping(&state.second);
                 match ret {
-                    Some(id) => {
-                        Pair::new(state.first.insert(*id, value), self.forget_locals_of(&state))
-                    }
-                    None => Pair::new(state.first.clone(), self.forget_locals_of(&state)),
+                    Some(id) => Pair::new(state.first.insert(*id, value), vars),
+                    None => Pair::new(state.first.clone(), vars),
                 }
             }
             // Prunes could refine — `if (p)` proves `p` non-null on one side —
@@ -238,19 +251,20 @@ impl<C> NullTransfer<C> {
             .unwrap_or_else(Nullness::top)
     }
 
-    /// A fresh local map with everything unknown. A call, or a store through a
-    /// pointer, could have changed any of them.
-    fn forget_locals(&self) -> MapDomain<Pvar, Nullness> {
-        let mut vars = MapDomain::empty();
-        for pvar in &self.locals {
+    /// Forget what is known about the variables a callee -- or a store through
+    /// a pointer -- could have written.
+    ///
+    /// Only the **escaping** ones. If `Lvar(p)` never appears as a value then
+    /// no pointer to `p` exists, so nothing reachable from a callee can write
+    /// it, and dropping its binding would discard a fact that still holds.
+    /// Forgetting every local instead is sound but throws away most of the
+    /// analysis: one call, and a null tracked three lines earlier is gone.
+    fn forget_escaping(&self, vars: &MapDomain<Pvar, Nullness>) -> MapDomain<Pvar, Nullness> {
+        let mut vars = vars.clone();
+        for pvar in &self.escaping {
             vars = vars.insert(*pvar, Nullness::top());
         }
         vars
-    }
-
-    fn forget_locals_of(&self, state: &Env) -> MapDomain<Pvar, Nullness> {
-        let _ = state;
-        self.forget_locals()
     }
 }
 
@@ -262,6 +276,7 @@ fn report_node<C: ProcCfg>(
     node: NodeId,
     pre: &State,
     transfer: &NullTransfer<C>,
+    approximations: &[Approximation],
     log: &mut IssueLog,
 ) {
     let Lifted::Value(state) = pre else {
@@ -297,7 +312,8 @@ fn report_node<C: ProcCfg>(
                     loc,
                     proc.name(),
                     "dereferenced here, and every path reaching it leaves the pointer null",
-                )]),
+                )])
+                .with_approximations(approximations.to_vec()),
             );
         }
         state = transfer.step(state, instr);
@@ -346,6 +362,54 @@ fn is_null(value: &Nullness) -> bool {
 }
 
 // ------------------------------------------------------------------- helpers
+
+/// Everything this procedure's analysis had to assume.
+///
+/// Computed once, before the fixpoint, from the same information the transfer
+/// function uses — so it describes the analysis that actually ran rather than
+/// a plausible reconstruction of it.
+fn approximations_of<C: ProcCfg>(
+    proc: &Procdesc,
+    transfer: &NullTransfer<C>,
+) -> Vec<Approximation> {
+    let mut out = Vec::new();
+    let mut seen_missing: Vec<qed_ir::Procname> = Vec::new();
+
+    for node in proc.nodes() {
+        for instr in &node.instrs {
+            let Instr::Call { callee, loc, .. } = instr else {
+                continue;
+            };
+            match callee {
+                Exp::Const(Const::Fun(name)) => {
+                    // Named, but nothing was left for us: not analyzed, or
+                    // analyzed and silent. Either way its effects are unknown,
+                    // and a null flowing out of it would be invisible.
+                    if !transfer.callees.contains_key(name) && !seen_missing.contains(name) {
+                        seen_missing.push(*name);
+                        out.push(Approximation::MissingSummary {
+                            callee: name.to_string(),
+                        });
+                    }
+                }
+                _ => out.push(Approximation::UnresolvedCall { at: *loc }),
+            }
+        }
+    }
+
+    // A store through a pointer drops everything known about locals, so an
+    // address-taken variable is why a null may have been lost track of.
+    let mut escaping: Vec<String> = escaping_places(proc)
+        .iter()
+        .map(|pvar| pvar.name.to_string())
+        .collect();
+    escaping.sort();
+    for variable in escaping {
+        out.push(Approximation::AddressTaken { variable });
+    }
+
+    out
+}
 
 /// Summaries of every statically known callee, read once before the fixpoint.
 fn callee_returns(proc: &Procdesc, summaries: &SummaryStore) -> HashMap<qed_ir::Procname, NullReturn> {

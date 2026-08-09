@@ -11,6 +11,7 @@
 //! instrumented afterwards.
 
 mod analyze;
+mod diagnostic;
 mod logging;
 mod version;
 
@@ -35,6 +36,11 @@ commands:
         --disable <a,b>      run everything except these
         --jobs <n>           worker threads      [default: available cores]
         --sequential         analyze one component at a time
+        --explain <id>       show why one finding was reported, by its id
+        --diagnostic <path>  write a support bundle: the findings, the exact IR
+                             analyzed, and which build produced them. A `.gz`
+                             path writes one compressed file to send; anything
+                             else writes a directory to read.
 
       See also the global --trace <procedure>, which dumps the abstract state
       around every instruction of one procedure.

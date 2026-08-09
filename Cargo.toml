@@ -30,6 +30,7 @@ qed-checkers = { path = "crates/qed-checkers" }
 qed-summaries = { path = "crates/qed-summaries" }
 qed-driver = { path = "crates/qed-driver" }
 
+flate2 = "1"
 imbl = "7"
 indexmap = "2"
 proptest = "1"

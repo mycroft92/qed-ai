@@ -23,7 +23,7 @@ pub mod log;
 pub mod output;
 pub mod source;
 
-pub use issue::{Issue, IssueType, Severity, Soundness, TraceStep};
+pub use issue::{Approximation, Issue, IssueType, Severity, Soundness, TraceStep};
 pub use log::IssueLog;
 pub use output::{ToolInfo, json, json_with_source, text, text_with_source};
 pub use source::SourceMap;

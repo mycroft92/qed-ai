@@ -82,6 +82,9 @@ gone and the frontend contract no longer has an independent test.
 | `-X <checker>.<key>=<value>` | Set one checker option (§4) |
 | `--fail-on <severity>` | Minimum severity that makes the exit code non-zero |
 | `--jobs <n>` | Parallelism; defaults to available cores |
+| `--explain <id>` | Why one finding was reported, by its stable id |
+| `--diagnostic <path>` | A support bundle: findings, the IR analyzed, and the build |
+| `--trace <procedure>` | (global) abstract state around every instruction |
 
 ### Exit codes
 
