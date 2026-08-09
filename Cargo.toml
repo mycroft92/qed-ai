@@ -10,6 +10,24 @@ members = [
     "crates/qed-summaries",
     "crates/qed-driver",
     "crates/qed-findings",
+    "crates/qed-exercises",
+]
+
+# `qed-exercises` is deliberately not a default member. Its tests fail until
+# someone works the exercises, which is the point — but it must not make
+# `cargo test` red for everyone else. Run them explicitly:
+#
+#   cargo test -p qed-exercises --test e1_missing_return
+default-members = [
+    "crates/qed-ir",
+    "crates/qed-textual",
+    "crates/qed-absint",
+    "crates/qed-report",
+    "crates/qed-checkers",
+    "crates/qed-summaries",
+    "crates/qed-driver",
+    "crates/qed-findings",
+    "crates/qed-cli",
 ]
 
 [workspace.package]
@@ -31,6 +49,7 @@ qed-checkers = { path = "crates/qed-checkers" }
 qed-summaries = { path = "crates/qed-summaries" }
 qed-driver = { path = "crates/qed-driver" }
 qed-findings = { path = "crates/qed-findings" }
+qed-exercises = { path = "crates/qed-exercises" }
 
 flate2 = "1"
 imbl = "7"

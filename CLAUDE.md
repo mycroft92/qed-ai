@@ -27,11 +27,19 @@ Six companion documents go deeper:
   scheduling, the recursion policy, and what parallelism costs.
 - [`docs/FINDINGS_DB.md`](docs/FINDINGS_DB.md) — the schema a reporting tool
   reads, and why it is a contract rather than an API.
+- [`docs/READING_LIST.md`](docs/READING_LIST.md) — what to read, in the order
+  you will want it.
 - [`docs/BUG_SUMMARIES.md`](docs/BUG_SUMMARIES.md) — the per-crate record of
   what broke, why, and what was decided.
 
 [`tutorials/`](tutorials) is the hands-on path: writing a domain, writing a
-checker, and building one from scratch.
+checker, and building one from scratch. [`crates/qed-exercises/`](crates/qed-exercises)
+is six checkers to write yourself, with tests that say when each is done; its
+[`MATH.md`](crates/qed-exercises/MATH.md) states what each one implements.
+
+**`cargo test` is the green check, not `cargo test --workspace`.** The
+exercises crate is deliberately outside `default-members` because its tests
+fail until someone works them.
 
 **Before starting work in a crate, read its `bug_summaries/`.** A recorded
 design decision is not re-litigated by accident: either the new work respects

@@ -383,6 +383,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "qed-exercises"
+version = "0.1.0"
+dependencies = [
+ "qed-absint",
+ "qed-checkers",
+ "qed-ir",
+ "qed-report",
+ "qed-summaries",
+ "qed-textual",
+]
+
+[[package]]
 name = "qed-findings"
 version = "0.1.0"
 dependencies = [

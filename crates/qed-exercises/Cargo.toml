@@ -1,0 +1,18 @@
+[package]
+name = "qed-exercises"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+repository.workspace = true
+description = "Checker exercises: skeletons to fill in, with tests that say when you are done."
+
+[dependencies]
+qed-ir.workspace = true
+qed-absint.workspace = true
+qed-report.workspace = true
+qed-summaries.workspace = true
+qed-checkers.workspace = true
+
+[dev-dependencies]
+qed-textual.workspace = true
