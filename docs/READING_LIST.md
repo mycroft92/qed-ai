@@ -134,6 +134,39 @@ cannot be answered without knowing what `p0` may point to. MOD is therefore not
 a separate thing to build — it is a query that becomes answerable once the heap
 domain exists.
 
+## Race detection
+
+The target after the heap domain. RacerD is the reference, but read the C one
+too — QED's targets are C and C++, and the concurrency there is messier than
+the `synchronized` blocks RacerD was built for.
+
+| | |
+|---|---|
+| **Blackshear, Gorogiannis, O'Hearn & Sergey**, *RacerD: Compositional Static Race Detection*, OOPSLA 2018 | The main one. Read it for **what the summary is** — a set of accesses with the lock state and thread state at each — rather than for the race rule, which is the easy half. |
+| **Gorogiannis, O'Hearn & Sergey**, *A True Positives Theorem for a Static Race Detector*, POPL 2019 | The formal justification for a deliberately unsound analyzer. Directly relevant to QED's per-checker `Soundness`: it states the conditions under which every report is real, which is the guarantee a bug-finder actually wants. |
+| **Engler & Ashcraft**, *RacerX: Effective, Static Detection of Race Conditions and Deadlocks*, SOSP 2003 | **The C one.** Kernel code, raw locks, deadlock as well as races. Closer to QED's targets than RacerD is, and a useful corrective on how much of RacerD's design is Java-shaped. |
+| **Savage et al.**, *Eraser: A Dynamic Data Race Detector for Multithreaded Programs*, 1997 | Where the lockset algorithm comes from. Short, and everything since is a variation on it. |
+| **Naik, Aiken & Whaley**, *Effective Static Race Detection for Java*, PLDI 2006 | Chord. The lockset-plus-alias predecessor RacerD was reacting to. |
+
+### What RacerD would need from QED that does not exist yet
+
+Worth knowing while reading, so the gaps are obvious rather than surprising:
+
+- **Ownership** — RacerD's main precision mechanism is knowing a value is
+  freshly allocated and has not escaped, so it cannot race. That is the heap
+  domain: abstract addresses plus an `Allocated` attribute. Not optional.
+- **Access paths.** Accesses are on `x.f.g`, not on variables. `Lfield` and
+  `Lindex` stay symbolic in the IR precisely so this is possible, but the
+  abstraction itself is unbuilt.
+- **A concurrency vocabulary.** The IR has no locks and no threads, and in C
+  it never will — `pthread_mutex_lock` and `pthread_create` are *library
+  calls*. This is what tier-3 intrinsics are for
+  ([`docs/MODELS.md`](MODELS.md) §2), and race detection is the first checker
+  that will drive them: `__qed_lock`, `__qed_unlock`, `__qed_thread_start`.
+- **Thread entry points.** RacerD gets them from annotations. In C they come
+  from `pthread_create(&t, 0, worker, arg)`, which is a call-graph seeding
+  problem rather than an annotation one.
+
 ## Analyzers as built things
 
 | | |
