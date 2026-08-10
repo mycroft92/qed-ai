@@ -634,6 +634,37 @@ analysis can refute must not be reported.
 Sound with respect to the IR: reachability is over-approximated, so silence is
 a guarantee and the errors run towards false positives.
 
+### `uninitialized` — reading a variable before it is assigned
+
+Reports in **two buckets**, because one would be unusable:
+
+| | Meaning |
+|---|---|
+| `uninitialized-read` | **no** path to this read assigns the variable |
+| `maybe-uninitialized-read` | some paths assign it, some do not |
+
+The split exists because of correlated conditions:
+
+```c
+if (cond) { var = 5; }
+...
+if (cond) { x = var + 5; }   // no execution reads an unassigned var
+```
+
+A single must-analysis reports here, and is not wrong on its own terms — the
+CFG contains the path *¬cond then cond*. That path is infeasible, but the
+abstract state is one set of variables per program point and cannot record that
+the two `cond`s are the same value. This is the pattern that made GCC's
+`-Wmaybe-uninitialized` a warning many projects switch off.
+
+So that case lands in the weaker bucket, which says so in the finding, and the
+stronger bucket stays a claim worth acting on. Deciding the correlated case
+properly needs path conditions — see [Where this is going](#where-this-is-going).
+
+**Both are P1**, deliberately. Severity says *how bad if real* — an
+indeterminate read is undefined behaviour either way — and *how sure* is what
+`Soundness` records, per finding.
+
 ### `null-deref` — null dereference
 
 A pointer known to be null on **every** path reaching a dereference.
