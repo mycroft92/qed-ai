@@ -844,8 +844,8 @@ Not yet:
 - **The heap domain** — abstract addresses with per-address attributes.
   Use-after-free, leaks, and a sound null-deref checker all wait on this
 - **C++ object lifetime** — constructors, destructors, `new`/`delete`
-- **Translation-unit identity in procedure names** — see
-  [below](#translation-unit-identity)
+- **Anonymous-namespace class methods** still share one name across units —
+  the narrow remainder of [translation-unit identity](#translation-unit-identity)
 
 ### The orchestrator
 
@@ -881,9 +881,10 @@ So the orchestrator calls the pieces; it does not absorb them.
 
 ### Translation-unit identity
 
-Two translation units that include the same header currently produce two
-procedures with one name. The fix is **not** a registry that hands out unique
-ids: identity has to be *derived*, not *allocated*.
+**Built**, for free functions. Two translation units that include the same
+header used to produce two procedures with one name; now each carries its unit
+(`clamp@validate_c_2e5a2075`). The fix is deliberately **not** a registry that
+hands out unique ids: identity has to be *derived*, not *allocated*.
 
 An allocated id depends on insertion order, which depends on directory
 iteration order and on what else happened to be lowered first — so the same

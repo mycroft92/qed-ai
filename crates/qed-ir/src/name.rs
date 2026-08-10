@@ -192,11 +192,22 @@ impl fmt::Display for Language {
 ///
 /// `mangled` disambiguates overloads: two C++ methods can share a class and a
 /// name, so identity has to include the mangling the frontend produced.
+///
+/// `unit` disambiguates **internal linkage**. A `static` function belongs to
+/// one translation unit, and two units may each define a different `helper` —
+/// or, far more commonly, include one header and each get their own copy of
+/// its `static inline`. Those are genuinely different procedures, and without
+/// the unit in the name they collapse into one: the call graph picks whichever
+/// module loaded last, and the summary cache files both under one key.
+///
+/// It is `None` for anything with external linkage, which is the same
+/// procedure however many units declare it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Procname {
     pub class: Option<TypeName>,
     pub name: Symbol,
     pub mangled: Option<Symbol>,
+    pub unit: Option<Symbol>,
 }
 
 impl Procname {
@@ -205,6 +216,7 @@ impl Procname {
             class: None,
             name: name.into(),
             mangled: None,
+            unit: None,
         }
     }
 
@@ -213,7 +225,14 @@ impl Procname {
             class: Some(class),
             name: name.into(),
             mangled: None,
+            unit: None,
         }
+    }
+
+    /// Confine this name to one translation unit. See the `unit` field.
+    pub fn in_unit(mut self, unit: impl Into<Symbol>) -> Procname {
+        self.unit = Some(unit.into());
+        self
     }
 
     pub fn with_mangled(mut self, mangled: impl Into<Symbol>) -> Procname {
@@ -230,6 +249,13 @@ impl fmt::Display for Procname {
         write!(f, "{}", self.name)?;
         if let Some(mangled) = self.mangled {
             write!(f, "<{mangled}>")?;
+        }
+        // Must appear here. `qed-summaries` content-hashes the *rendered*
+        // name (see its `bug_summaries/001`), so a component Display drops is
+        // a component the cache conflates — which is exactly the bug the unit
+        // exists to fix, reintroduced one layer down.
+        if let Some(unit) = self.unit {
+            write!(f, "@{unit}")?;
         }
         Ok(())
     }

@@ -51,28 +51,28 @@
 //!
 //! 1. **Carrier.** The state is a set of what?
 //!
-//!    > TODO
+//!    > Set of intialized variables
 //!
 //! 2. **Order.** Which is more precise, a larger set or a smaller one? Write
 //!    the reason out: knowing *more* variables are assigned is a ______ claim.
 //!
-//!    > TODO
+//!    > Bigger set
 //!
 //! 3. **Join.** Union or intersection, and why does the quantifier in the
 //!    question decide it?
 //!
-//!    > TODO
+//!    > Intersection (any uninit var in any path is a potential problem)
 //!
 //! 4. **⊥ and ⊤.** What is the least element? Does this domain have a natural
 //!    top? Careful — one of `FiniteSet` / `InvertedSet` has no bottom, and
 //!    `docs/LATTICES.md` §2 explains which and why it matters.
 //!
-//!    > TODO
+//!    > Top (All vars are uninitialised is the weakest answer)
 //!
 //! 5. **gen and kill.** For each instruction kind:
 //!
-//!    > `gen(i)` = TODO
-//!    > `kill(i)` = TODO
+//!    > `gen(i)` = In(i) \cup write(i)
+//!    > `kill(i)` = \phi
 //!
 //!    Two traps to think about now rather than discover later:
 //!    - `store &x <- x + 1` reads `x` *and* assigns it. Which happens first?
@@ -82,18 +82,18 @@
 //! 6. **Boundary condition.** At the procedure entry, which variables are
 //!    already assigned? (Formals are. Locals are not. Globals?)
 //!
-//!    > TODO
+//!    > Only formals to be safe but we can assume globals are initialized to be less noisy.
 //!
 //! 7. **Reporting rule.**
 //!
 //!    > report a `load` of `Lvar(v)` when ______
 //!
-//!    > TODO
+//!    > it uuses a var not initialized
 //!
 //! 8. **Soundness.** Same question as exercise 1, and the answer is probably
 //!    different. Which direction do this checker's approximations err in?
 //!
-//!    > TODO
+//!    > Sound (if only formals are considered initialized otherwise not even that).
 //!
 //! ## Step 2 — write it
 //!
@@ -131,28 +131,44 @@ use qed_absint::cfg::{Forward, ProcCfg};
 use qed_absint::combinators::{InvertedSet, Lifted};
 use qed_absint::fixpoint;
 use qed_absint::transfer::TransferFunctions;
-use qed_ir::{Exp, Instr, Loc, NodeId, Procdesc, Pvar};
+use qed_ir::{Exp, Instr, Loc, Metadata, NodeId, Procdesc, Pvar, PvarKind};
 use qed_report::{Issue, IssueLog, IssueType, Severity, Soundness};
 use qed_summaries::SummaryStore;
 use std::marker::PhantomData;
+use tracing::{debug, debug_span, trace};
 
 use qed_checkers::Checker;
 
 pub const UNINITIALIZED_READ: IssueType = IssueType {
     id: "uninitialized-read",
-    severity: Severity::P1, // TODO: defend this, or change it
+    // A read of an indeterminate value is undefined behaviour, not a style
+    // problem: it compiles, it usually "works", and it stops working when the
+    // stack happens to hold something else. P1 with the rest for now.
+    severity: Severity::P1,
     category: "correctness",
-    summary: "TODO",
+    summary: "a variable is read before any path assigns it",
     default_on: true,
 };
 
-/// TODO: the abstract state.
+/// The variables **definitely** assigned on every path reaching this point.
 ///
-/// Write it as a type alias, the way `liveness::Live` is. If you cannot name
-/// it in one line, the specification in step 1 is not finished yet.
+/// `InvertedSet` because the question carries a universal quantifier — a
+/// variable is safe to read only if *every* incoming path wrote it — so join
+/// is intersection and a larger set is the more precise claim.
 ///
-/// The two candidates are in scope already; one of them is wrong, and §0.4 of
-/// `MATH.md` says which by looking at the quantifier in the question.
+/// `Lifted` because `InvertedSet` has a top (the empty set: nothing is known
+/// to be assigned) but no natural bottom: the least element would be the set
+/// of *all* variables, which a set storing its members explicitly cannot
+/// represent. The wrapper supplies one, and the engine reads it as
+/// **unreachable** — see `crates/qed-absint/bug_summaries/001`.
+///
+/// So the two elements to keep apart:
+///
+/// ```text
+///   Lifted::Bottom                      no path reaches here
+///   Lifted::Value(InvertedSet::top())   a path reaches here, and nothing
+///                                       is known to be assigned yet
+/// ```
 pub type Assigned = Lifted<InvertedSet<Pvar>>;
 
 #[derive(Default)]
@@ -160,11 +176,20 @@ pub struct UninitializedRead;
 
 impl Checker for UninitializedRead {
     const NAME: &'static str = "uninitialized";
-    const SOUNDNESS: Soundness = Soundness::Heuristic; // TODO
-    const SUMMARY: &'static str = "TODO";
+    // Not `Sound`, and the reason is one deliberate decision: a variable whose
+    // address reaches a call is treated as assigned (see `exec_instr`). That
+    // over-approximates the assigned set, which *under*-reports — so silence
+    // here is not a guarantee. The alternative is a false positive on every
+    // out-parameter in the codebase, which is not a checker anyone runs twice.
+    const SOUNDNESS: Soundness = Soundness::Heuristic;
+    const SUMMARY: &'static str =
+        "finds variables read before any path has assigned them";
     const ISSUE_TYPES: &'static [IssueType] = &[UNINITIALIZED_READ];
 
     fn analyze(&self, proc: &Procdesc, _summaries: &SummaryStore, log: &mut IssueLog) {
+        let span = debug_span!("uninitialized", procedure = %proc.name());
+        let _entered = span.enter();
+
         // --- given: plumbing ------------------------------------------------
         let cfg = Forward::new(proc);
         let transfer: AssignedTransfer<Forward> = AssignedTransfer {
@@ -172,6 +197,7 @@ impl Checker for UninitializedRead {
         };
         let invariants = fixpoint::analyze(&transfer, &cfg);
         if !invariants.converged() {
+            debug!("Failed to converge on unintialized checker");
             return;
         }
 
@@ -206,17 +232,32 @@ impl<C: ProcCfg> TransferFunctions for AssignedTransfer<C> {
     type Domain = Assigned;
     type Cfg = C;
 
-    /// TODO — the boundary condition. Which variables are already assigned when
-    /// the procedure starts? `cfg.procdesc()` gets you `attrs.formals`, and
-    /// `PvarKind` tells you what a `Pvar` is.
-    fn initial(&self, _cfg: &Self::Cfg, _entry: NodeId) -> Assigned {
-        todo!("exercise 2: the boundary condition")
+    /// The boundary condition: what the caller has already written.
+    ///
+    /// **Formals** arrive assigned — that is what a call *is*. **Captured**
+    /// variables likewise, since the enclosing scope assigned them before the
+    /// closure could capture them. Locals do not, which is the whole point.
+    ///
+    /// Globals are absent because a `Procdesc` cannot enumerate them, and it
+    /// does not need to: they are excluded at the reporting rule instead.
+    ///
+    /// Note this is `Value`, never `Bottom`. The entry node is reachable by
+    /// definition, and returning `Bottom` would say the procedure never runs —
+    /// the engine short-circuits on bottom, every node stays bottom, and the
+    /// checker silently reports nothing.
+    fn initial(&self, cfg: &Self::Cfg, _entry: NodeId) -> Assigned {
+        let attrs = &cfg.procdesc().attrs;
+        let mut assigned = InvertedSet::top();
+        for (pvar, _ty) in attrs.formals.iter().chain(&attrs.captured) {
+            assigned = assigned.insert(*pvar);
+        }
+        Lifted::Value(assigned)
     }
 
-    /// TODO — `f_i(S) = (S ∖ kill(i)) ∪ gen(i)`, with your gen and kill.
+    /// `f_i(S) = (S ∖ kill(i)) ∪ gen(i)`.
     ///
-    /// Watch the three traps from the doc comment: `store &x <- x + 1`,
-    /// `call f(&x)`, and `store %p <- 1`.
+    /// `kill` is empty everywhere except `var_begin`, and `gen` is "the
+    /// variables this instruction certainly wrote".
     fn exec_instr(
         &self,
         pre: Assigned,
@@ -225,19 +266,99 @@ impl<C: ProcCfg> TransferFunctions for AssignedTransfer<C> {
         _index: usize,
         instr: &Instr,
     ) -> Assigned {
-        let _ = (pre, instr);
-        todo!("exercise 2: the transfer function")
+        let Lifted::Value(assigned) = pre else {
+            return Lifted::Bottom; // unreachable stays unreachable
+        };
+
+        let assigned = match instr {
+            // A store to a named variable is the one unambiguous assignment.
+            //
+            // `store &x <- %n0 + 1` needs no special handling for the
+            // self-referential case: the read is a *separate* `Load`
+            // instruction earlier in the node, so the IR has already ordered
+            // them and the load is judged against the state before this.
+            Instr::Store {
+                lhs: Exp::Lvar(pvar),
+                ..
+            } => assigned.insert(*pvar),
+
+            // `store %p <- 1` assigns *something*, and there is no saying
+            // what. A must-set may not grow on a maybe, so this generates
+            // nothing — losing precision in the direction that reports rather
+            // than the direction that hides.
+            Instr::Store { .. } => assigned,
+
+            // A callee handed the address of a variable may write through it.
+            // It may equally not, so this is the one place the analysis leaves
+            // the safe side deliberately: assuming the write happened costs
+            // findings, and assuming it did not would fire on every
+            // out-parameter in the codebase.
+            //
+            // Recorded in `SOUNDNESS`, which is why this checker is not
+            // `Sound`.
+            Instr::Call { args, .. } => args
+                .iter()
+                .fold(assigned, |acc, (arg, _ty)| match address_taken(arg) {
+                    Some(pvar) => acc.insert(pvar),
+                    None => acc,
+                }),
+
+            // `var_begin` is a *new* variable coming into scope, uninitialised.
+            // Without this kill, a declaration inside a loop keeps the previous
+            // iteration's assignment and the second time round looks fine —
+            // a wrong answer the fixpoint converges on quietly.
+            Instr::Metadata {
+                md: Metadata::VariableLifetimeBegins { pvar, .. },
+                ..
+            } => assigned.remove(pvar),
+
+            // A `Load` assigns an `Ident`, which is SSA and needs no tracking:
+            // it is defined once, at its definition, and cannot be read before
+            // it. Prunes and the remaining metadata assign nothing.
+            Instr::Load { .. } | Instr::Prune { .. } | Instr::Metadata { .. } => assigned,
+        };
+
+        trace!(?instr, size = assigned.len(), "assigned");
+        Lifted::Value(assigned)
     }
 }
 
-/// TODO — the reporting rule.
+/// Report a `load` of `Lvar(v)` when `v` is a local that no path has assigned.
 ///
-/// > report a `load` of `Lvar(v)` when ______
+/// # Only a `Load` reads a variable
 ///
-/// Return the variable and where it was read, or `None`.
+/// This is the part worth stating, because it looks like an omission. A `Pvar`
+/// appearing in a *value* position is its **address**, not its contents:
+///
+/// ```text
+///   %n0 = load &x : i32        reads x        <- the only shape that does
+///   store &x <- %n0 + 1        writes x
+///   call init(&x : *i32)       passes x's address
+/// ```
+///
+/// So "reads in stores and call arguments" needs no separate handling: every
+/// read of a variable's *value* has already been hoisted into a `Load` by the
+/// frontend, and that is exactly what makes this rule one line. Reporting
+/// `Lvar` in an argument would fire on every out-parameter.
+///
+/// A load through a computed address — `%n1 = load %n0` — reads no variable at
+/// all, only whatever that pointer refers to. Answering that needs the heap
+/// domain, not this one.
 fn defect_at(assigned: &InvertedSet<Pvar>, instr: &Instr) -> Option<(Pvar, Loc)> {
-    let _ = (assigned, instr);
-    todo!("exercise 2: the reporting rule")
+    let (pvar, at) = directly_loaded(instr)?;
+
+    // Globals are assigned by someone else — another translation unit, a
+    // static initialiser, the loader. `initial` cannot enumerate them from a
+    // `Procdesc`, so they are excluded here instead. Formals and captures are
+    // already in the set; this keeps them out of the report even if a caller
+    // hands us a `Procdesc` whose attributes disagree with its body.
+    if pvar.kind != PvarKind::Local {
+        return None;
+    }
+    if assigned.contains(&pvar) {
+        return None;
+    }
+    Some((pvar, at))
 }
 
 // --- given: reporting -------------------------------------------------------
@@ -253,9 +374,8 @@ fn report(proc: &Procdesc, pvar: Pvar, at: Loc, log: &mut IssueLog) {
     ));
 }
 
-/// Handy while writing `defect_at`: the variable a load reads directly, if it
-/// reads one at all. A load through a computed address reads no *variable*.
-#[allow(dead_code)]
+/// The variable a load reads directly, if it reads one at all. A load through
+/// a computed address reads no *variable*.
 fn directly_loaded(instr: &Instr) -> Option<(Pvar, Loc)> {
     match instr {
         Instr::Load {
@@ -263,6 +383,22 @@ fn directly_loaded(instr: &Instr) -> Option<(Pvar, Loc)> {
             loc,
             ..
         } => Some((*pvar, *loc)),
+        _ => None,
+    }
+}
+
+/// The variable whose address an argument expression denotes, if any.
+///
+/// `&x` is `Lvar(x)`; `&x.field` and `&a[i]` are that wrapped in `Lfield` and
+/// `Lindex`. All three hand the callee a route to `x`'s storage, so all three
+/// count. A `Cast` may sit on top — `(void *)&x` — and changes nothing about
+/// what is reachable.
+fn address_taken(exp: &Exp) -> Option<Pvar> {
+    match exp {
+        Exp::Lvar(pvar) => Some(*pvar),
+        Exp::Lfield(base, ..) => address_taken(base),
+        Exp::Lindex(base, _) => address_taken(base),
+        Exp::Cast(_, inner) => address_taken(inner),
         _ => None,
     }
 }

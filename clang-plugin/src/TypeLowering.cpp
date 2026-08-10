@@ -2,6 +2,8 @@
 
 #include "TypeLowering.h"
 
+#include "llvm/Support/Path.h"
+
 #include "clang/AST/Decl.h"
 #include "clang/AST/DeclCXX.h"
 #include "clang/AST/Mangle.h"
@@ -69,10 +71,72 @@ std::string TypeLowering::methodClass(const FunctionDecl *FD) {
   return Method ? recordName(Method->getParent()) : std::string();
 }
 
+/// A word naming the translation unit, readable and unique.
+///
+/// Readable because design rule 3 says the textual IR is meant to be read, and
+/// `helper@parse_c_3f2a91b4` tells you which file at a glance. Unique because
+/// the basename alone does not distinguish `a/util.c` from `b/util.c`, so the
+/// full path is hashed alongside it.
+///
+/// FNV-1a, pinned, for the same reason `qed-summaries` pins its hash: the name
+/// ends up in a cache key that moves between machines, and Rust's
+/// `DefaultHasher` is not stable across compilations.
+static std::string unitTag(llvm::StringRef Path) {
+  uint64_t Hash = 0xcbf29ce484222325ULL;
+  for (char C : Path) {
+    Hash ^= static_cast<unsigned char>(C);
+    Hash *= 0x100000001b3ULL;
+  }
+
+  llvm::StringRef Base = llvm::sys::path::filename(Path);
+  std::string Tag;
+  for (char C : Base)
+    Tag += (isalnum(static_cast<unsigned char>(C)) || C == '_') ? C : '_';
+  if (Tag.empty() || !(isalpha(static_cast<unsigned char>(Tag[0])) || Tag[0] == '_'))
+    Tag = "u_" + Tag;
+
+  char Suffix[17];
+  snprintf(Suffix, sizeof(Suffix), "%08x", static_cast<unsigned>(Hash >> 32));
+  return Tag + "_" + Suffix;
+}
+
+/// Does this procedure belong to one translation unit?
+///
+/// A `static` function, or one in an anonymous namespace, is a *different*
+/// procedure in every unit that compiles it. That matters far more now that
+/// whole translation units are lowered including their headers: one
+/// `static inline` in a shared header becomes one definition per including
+/// unit, and without a qualifier they all claim the same name.
+///
+/// A non-static `inline` in a header is the **same** procedure under the ODR,
+/// so it must *not* be qualified — it has to collapse to one definition.
+///
+/// Restricted to **free functions** on purpose. Clang reports a lambda's call
+/// operator as internal too, because its closure class is local — but a lambda
+/// written inside an `inline` header function is one entity across every unit
+/// that includes it, so qualifying would wrongly split it. Methods of classes
+/// in anonymous namespaces are a genuine gap here, and a narrower one: their
+/// mangled name already carries the namespace.
+static bool isInternalLinkage(const FunctionDecl *FD) {
+  if (llvm::isa<CXXMethodDecl>(FD))
+    return false;
+  return FD->getFormalLinkage() == Linkage::Internal;
+}
+
 std::string TypeLowering::procName(const FunctionDecl *FD) {
+  std::string Suffix;
+  if (isInternalLinkage(FD)) {
+    auto &SM = Ctx.getSourceManager();
+    if (const auto *MainFile = SM.getFileEntryForID(SM.getMainFileID())) {
+      llvm::StringRef Path = MainFile->tryGetRealPathName();
+      if (!Path.empty())
+        Suffix = "@" + unitTag(Path);
+    }
+  }
+
   std::string Name = FD->getNameAsString();
   if (!Ctx.getLangOpts().CPlusPlus)
-    return Name;
+    return Name + Suffix;
 
   std::string Class = methodClass(FD);
   std::string Qualified =
@@ -81,13 +145,13 @@ std::string TypeLowering::procName(const FunctionDecl *FD) {
   if (!Mangler)
     Mangler.reset(ItaniumMangleContext::create(Ctx, Ctx.getDiagnostics()));
   if (!Mangler->shouldMangleDeclName(FD))
-    return Qualified; // `extern "C"`, `main`, and friends cannot be overloaded
+    return Qualified + Suffix; // `extern "C"`, `main`, and friends cannot be overloaded
 
   std::string Mangled;
   llvm::raw_string_ostream OS(Mangled);
   Mangler->mangleName(GlobalDecl(FD), OS);
   OS.flush();
-  return Qualified + "<" + Mangled + ">";
+  return Qualified + "<" + Mangled + ">" + Suffix;
 }
 
 std::string TypeLowering::lower(QualType QT) {

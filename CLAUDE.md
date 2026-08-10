@@ -84,9 +84,31 @@ preference.
    decoupling point *and* the primary test surface — checker tests are written
    as IR directly, not by compiling source. Round-trip (parse → print → parse)
    must be stable and is tested.
-4. **No SMT solver on the hot path.** Path conditions and arithmetic reasoning
-   use purpose-built domains. A solver may back an optional refinement pass;
-   it may never sit inside the fixpoint loop.
+4. **Solver results must be deterministic.** *(Revised 2026-08-10. The rule was
+   "no SMT solver on the hot path"; the intent was never purity, it was
+   reproducibility, and stating that directly permits the useful cases the
+   blanket ban also forbade.)*
+
+   A solver query may decide a verdict only if:
+
+   - its resource bound is expressed in **deterministic units** — conflicts or
+     steps, never wall-clock. A wall-clock timeout makes the same input produce
+     different findings on a loaded CI runner than on a laptop, which breaks
+     checked-in benchmark baselines, the ratcheting coverage numbers, and a
+     summary cache explicitly designed to move between machines;
+   - an `unknown` result falls to a **stated** side, and which side is stated
+     per call site: a query inside `leq` must answer "not ⊑" and cost
+     iterations, while one at report time answers according to the checker's
+     declared `Soundness`;
+   - the bound, and whether it was hit, is recorded as an `Approximation` and
+     carried into the finding.
+
+   The practical shape this implies: **canonical representation inside the
+   fixpoint, solver outside it.** `leq`, `join` and `widen` run per node per
+   iteration and must stay pointer-comparison cheap — BDDs or congruence
+   closure. The solver belongs at the two places precision actually pays,
+   `prune` feasibility and the final implication at report time, both
+   memoized.
 5. **Intern everything.** `Ident`, `Pvar`, `Fieldname`, `Procname`, and `Typ`
    are `u32` newtypes into arenas. Domains compare and hash integers, never
    strings. This is why the heap domain will be fast enough to run.
@@ -186,7 +208,9 @@ annotations, supertypes, and declared methods. Devirtualization, nullability,
 and any non-C language need `Tenv`; it is not optional infrastructure.
 
 **Procedures.** `Procname` is an interned, language-tagged name carrying enough
-structure for dispatch (class, signature). `Procdesc` is the CFG:
+structure for dispatch (class, signature) *and for linkage*: a `static`
+function is a different procedure in every translation unit that compiles it,
+so internal-linkage names carry the unit they belong to. `Procdesc` is the CFG:
 
 - Nodes hold an instruction list, a `NodeKind`, and a source location.
 - Nodes have **both normal and exceptional successors.** Exception edges are

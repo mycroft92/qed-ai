@@ -144,3 +144,31 @@ fn an_exponent_is_only_consumed_when_digits_follow() {
     let module = qed_textual::parse_module("define f() : i32 {\n  #a:\n    ret 12\n}\n").unwrap();
     assert_eq!(module.procedures.len(), 1);
 }
+
+#[test]
+fn a_translation_unit_qualifier_round_trips() {
+    // `static` procedures carry the unit they belong to, because two units that
+    // each compile one are two different procedures.
+    let source = "\
+define helper@parse_c_3f2a91b4() : i32 {\n  #a:\n    ret 0\n}\n";
+    let module = qed_textual::parse_module(source).unwrap();
+    let name = module.procedures[0].name();
+    assert_eq!(name.unit.map(|u| u.to_string()).as_deref(), Some("parse_c_3f2a91b4"));
+
+    let printed = qed_textual::print_module(&module);
+    assert!(printed.contains("helper@parse_c_3f2a91b4"), "{printed}");
+    assert_eq!(printed, qed_textual::print_module(&qed_textual::parse_module(&printed).unwrap()));
+}
+
+#[test]
+fn the_same_name_in_two_units_is_two_procedures() {
+    // The whole point. Without the qualifier these collapse into one, and the
+    // collapse is silent — see the `unit` field on `Procname`.
+    let module = qed_textual::parse_module(
+        "define helper@a_c_1() : i32 {\n  #a:\n    ret 0\n}\n\
+         define helper@b_c_2() : i32 {\n  #a:\n    ret 1\n}\n",
+    )
+    .unwrap();
+    assert_eq!(module.procedures.len(), 2);
+    assert_ne!(module.procedures[0].name(), module.procedures[1].name());
+}

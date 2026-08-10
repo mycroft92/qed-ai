@@ -36,15 +36,6 @@ the theory lands faster with something concrete to hang it on.
 | **Miné**, *The Octagon Abstract Domain*, HOSC 2006 | Relational, and affordable. Read it **after exercise 6**, when you have felt why intervals are not enough for array bounds. |
 | **Mauborgne & Rival**, *Trace Partitioning in Abstract Interpretation Based Static Analyzers*, ESOP 2005 | Deliberately not joining, where joining destroys the answer. |
 
-## The heap — before build-order step 7
-
-| | |
-|---|---|
-| **Calcagno, Distefano, O'Hearn & Yang**, *Compositional Shape Analysis by Means of Bi-abduction*, POPL 2009 | Infer's foundation, and the closest existing work to what QED is shaped for. **Read this one first of the four.** |
-| **Reynolds**, *Separation Logic: A Logic for Shared Mutable Data Structures*, LICS 2002 | The frame rule, which is what makes heap reasoning compositional. |
-| **Sagiv, Reps & Wilhelm**, *Parametric Shape Analysis via 3-Valued Logic*, TOPLAS 2002 | The other main tradition. Summarization and materialization. |
-| **Andersen** (1994 thesis) / **Steensgaard**, *Points-to Analysis in Almost Linear Time*, POPL 1996 | The precision/scalability trade in its purest form. |
-
 ## Interprocedural
 
 | | |
@@ -52,6 +43,96 @@ the theory lands faster with something concrete to hang it on.
 | **Cousot & Cousot**, *Static Determination of Dynamic Properties of Recursive Procedures*, 1977 | The origin of summary-based interprocedural analysis — what `qed-summaries` implements. |
 | **Reps, Horwitz & Sagiv**, *Precise Interprocedural Dataflow Analysis via Graph Reachability*, POPL 1995 | IFDS. Worth recognising so you know when a problem fits it. |
 | **Sagiv, Reps & Horwitz**, *Precise Interprocedural Dataflow Analysis with Applications to Constant Propagation*, TCS 1996 | IDE, the generalisation. |
+
+## The heap domain
+
+Build-order step 7, and the thing everything about pointers waits on.
+
+**Start with the survey.** Picking the wrong representation here costs months,
+and the survey is what stops you doing it.
+
+| | |
+|---|---|
+| **Smaragdakis & Balatsouras**, *Pointer Analysis*, FnTPL 2015 | The map of the whole space. Read before anything else in this section. |
+
+### The memory model — closest to what QED needs
+
+| | |
+|---|---|
+| **Miné**, *Field-sensitive value analysis of embedded C programs with union types and pointer arithmetic*, LCTES 2006 | Directly on point: embedded C, unions, pointer arithmetic. The nearest thing in the literature to the model QED wants. |
+| **Cousot et al.**, *The ASTRÉE Analyzer*, ESOP 2005 | What being sound on real embedded code actually costs. |
+| **Balakrishnan & Reps**, *Recency-Abstraction for Heap-Allocated Storage*, SAS 2006 | How to get **strong updates** on heap cells. This is the technique that makes per-address attributes useful instead of immediately ⊤. |
+
+### Points-to, for scale
+
+| | |
+|---|---|
+| **Andersen**, *Program Analysis and Specialization for the C Programming Language* (thesis, 1994) | Inclusion-based. Precise, cubic. |
+| **Steensgaard**, *Points-to Analysis in Almost Linear Time*, POPL 1996 | Unification-based. Coarse, near-linear. |
+
+Know both: the tradeoff between them is the main design axis, not a detail.
+
+### Separation logic — the Infer lineage
+
+| | |
+|---|---|
+| **Reynolds**, *Separation Logic: A Logic for Shared Mutable Data Structures*, LICS 2002 | The foundational paper. |
+| **O'Hearn, Reynolds & Yang**, *Local Reasoning about Programs that Alter Data Structures*, CSL 2001 | The frame rule, which is *the* idea — reasoning about a procedure without knowing the rest of the heap. |
+| **Berdine, Calcagno & O'Hearn**, *Symbolic Execution with Separation Logic*, APLAS 2005 | The algorithm rather than the logic. |
+| **Distefano, O'Hearn & Yang**, *A Local Shape Analysis Based on Separation Logic*, TACAS 2006 | SpaceInvader. Shape analysis that ran on real drivers. |
+| **Calcagno, Distefano, O'Hearn & Yang**, *Compositional Shape Analysis by Means of Bi-Abduction*, POPL 2009 / JACM 2011 | What made it **compositional**, hence what made Infer possible. Bi-abduction is sufficient for inferring preconditions — not necessary for every property, and worth knowing which is which. |
+
+### The other tradition
+
+| | |
+|---|---|
+| **Sagiv, Reps & Wilhelm**, *Parametric Shape Analysis via 3-Valued Logic*, TOPLAS 2002 | TVLA. Worth understanding even if you never build it — the abstraction ideas turn up everywhere. |
+
+### Incorrectness — read this earlier than feels natural
+
+| | |
+|---|---|
+| **O'Hearn**, *Incorrectness Logic*, POPL 2020 | The formal account of *"this finding is a true positive by construction"* — a different guarantee from soundness, and usually the more useful one for a bug-finder. |
+| **Raad et al.**, *Local Reasoning About the Presence of Bugs: Incorrectness Separation Logic*, CAV 2020 | The separation-logic version. |
+| **Le et al.**, *Finding Real Bugs in Big Programs with Incorrectness Logic*, OOPSLA 2022 | Pulse-X. What this looks like when it ships. |
+
+This cluster bears directly on QED's design: `Soundness` is a declared per-checker
+property carried into every finding (design rule 7), and incorrectness logic is
+what lets a checker declare the *other* direction rigorously.
+
+## MOD/REF — what a call changes
+
+Classically **MOD** (what a call may modify) and **REF** (what it may
+reference). QED needs it for the uninitialized-variable question — *did the
+callee write through this pointer?* — and it is where `Checker::Summary` first
+earns its keep.
+
+### Foundations of summaries
+
+| | |
+|---|---|
+| **Sharir & Pnueli**, *Two Approaches to Interprocedural Data Flow Analysis*, 1981 | The **functional** (summary) versus **call-strings** distinction. QED takes the functional approach; this is where it comes from, and the single most useful paper for reading `qed-summaries`. |
+| **Reps, Horwitz & Sagiv**, *Precise Interprocedural Dataflow Analysis via Graph Reachability*, POPL 1995 | IFDS — exact summaries for distributive problems, in polynomial time. |
+
+### MOD/REF proper
+
+| | |
+|---|---|
+| **Banning**, *An Efficient Way to Find the Side Effects of Procedure Calls and the Aliases of Variables*, POPL 1979 | The original. |
+| **Cooper & Kennedy**, *Interprocedural Side-Effect Analysis in Linear Time*, PLDI 1988 | The efficient version, and still the shape you would implement. |
+
+### With pointers — the part that is actually hard
+
+| | |
+|---|---|
+| **Landi & Ryder**, *A Safe Approximate Algorithm for Interprocedural Pointer Aliasing*, PLDI 1992 | |
+| **Choi, Burke & Carini**, *Efficient Flow-Sensitive Interprocedural Computation of Pointer-Induced Aliases and Side Effects*, POPL 1993 | |
+
+These two make the point that fixes the build order: **MOD in the presence of
+pointers degenerates into points-to analysis.** "Does `f` write through `p0`?"
+cannot be answered without knowing what `p0` may point to. MOD is therefore not
+a separate thing to build — it is a query that becomes answerable once the heap
+domain exists.
 
 ## Analyzers as built things
 

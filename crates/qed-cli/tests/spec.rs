@@ -116,9 +116,13 @@ fn a_captured_build_lowers_then_analyzes() {
     // resolvable, and `clamp` lives in that header. Without the flags this
     // would not have compiled at all.
     let validate_ir = std::fs::read_to_string(dir.join("build/validate.qed")).unwrap();
+    // A `static inline` helper from a project header is lowered — and its name
+    // is qualified by the unit, because each including unit gets its *own*
+    // copy. Three units include this header, so there are three `clamp`s.
     assert!(
-        validate_ir.contains("define clamp("),
-        "a `static inline` helper from a project header should be lowered:\n{validate_ir}"
+        validate_ir.contains("define clamp@"),
+        "a `static inline` helper from a project header should be lowered, \
+         qualified by its unit:\n{validate_ir}"
     );
     assert!(
         validate_ir.contains("type Config"),
@@ -370,4 +374,66 @@ fn a_multi_artifact_build_warms_its_cache() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn internal_linkage_is_qualified_by_translation_unit() {
+    // Three units include one header, so each compiles its own `clamp`. Before
+    // the unit qualifier they all claimed the name `clamp`: the call graph took
+    // whichever module loaded last and the summary cache filed all three under
+    // one key, silently. Nothing warned.
+    //
+    // External linkage must *not* be qualified, or a cross-unit call stops
+    // resolving — which is the failure this fix could easily have caused.
+    if common::unavailable() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("qed-spec-tu-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let spec = write_project(&dir);
+    let spec_arg = spec.display().to_string();
+
+    assert!(
+        Command::new(qed())
+            .args(["build", "--spec", &spec_arg])
+            .output()
+            .expect("qed build")
+            .status
+            .success()
+    );
+
+    let mut names = Vec::new();
+    for unit in ["validate", "main", "tool"] {
+        let ir = std::fs::read_to_string(dir.join(format!("build/{unit}.qed"))).unwrap();
+        let clamp = ir
+            .lines()
+            .find(|l| l.starts_with("define clamp"))
+            .unwrap_or_else(|| panic!("{unit}.qed has no clamp:\n{ir}"))
+            .to_string();
+        names.push(clamp);
+
+        // The call site inside a unit names that unit's own copy.
+        if unit == "validate" {
+            assert!(
+                ir.contains("call clamp@validate_c_"),
+                "a call to a static helper should name the local copy:\n{ir}"
+            );
+        }
+        // External linkage stays bare, so cross-unit calls still resolve.
+        if unit == "main" {
+            assert!(
+                ir.contains("call validate("),
+                "an external-linkage call must not be qualified:\n{ir}"
+            );
+        }
+    }
+
+    names.sort();
+    names.dedup();
+    assert_eq!(
+        names.len(),
+        3,
+        "each unit's `clamp` should be a distinct procedure: {names:#?}"
+    );
 }

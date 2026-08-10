@@ -327,6 +327,14 @@ impl Parser {
             name = name.with_mangled(self.expect_word()?);
             self.bump();
         }
+        // A translation-unit qualifier, `helper@parse_c_3f2a91b4`. Only
+        // internal-linkage procedures carry one: two units that each define a
+        // `static helper` define two different procedures, and without this
+        // they collapse into one name.
+        if let Tok::At(unit) = self.peek().clone() {
+            self.bump();
+            name = name.in_unit(unit);
+        }
         Ok(name)
     }
 
