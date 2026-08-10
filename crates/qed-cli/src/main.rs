@@ -11,6 +11,8 @@
 //! instrumented afterwards.
 
 mod analyze;
+mod build;
+mod spec;
 mod diagnostic;
 mod logging;
 mod version;
@@ -28,14 +30,34 @@ commands:
         --print        write the canonical form of each file to stdout
         --errors-only  report only errors, not warnings
 
-  analyze [options] <file.qed>...
+  build --spec <spec.json> [--jobs <n>] [--stop-on-error]
+      lower every compile command in the spec to textual IR
+
+      Phase one. Needs the toolchain, the headers and the exact build flags,
+      so it runs where the build ran. It writes one `.qed` per unit and
+      analyzes nothing. Phase two (`analyze --spec`) needs only those files,
+      so it can run on another machine days later.
+
+  analyze [options] <file.qed>... | --spec <spec.json>
       run checkers and report findings
+
+      Phase two. Reads IR and nothing else — no compiler, no headers, no build
+      tree. Loose files synthesize a one-artifact spec, so both forms are the
+      same code path.
+
+        --spec <path>        analyze a captured build instead of loose files
         --format text|json   output format          [default: text]
         --out <path>         write the report here instead of stdout
         --checkers <a,b>     run only these checkers
         --disable <a,b>      run everything except these
         --jobs <n>           worker threads      [default: available cores]
-        --sequential         analyze one component at a time
+        --sequential         bypass the parallel scheduler entirely; for
+                             debugging the scheduler, not for `--jobs 1`
+        --cache <path>       analyze incrementally against this cache, and
+                             update it
+        --rebuild            ignore what the cache holds, then rewrite it
+        --require-warm       fail rather than silently doing a full analysis
+                             when the cache turns out to be empty
         --explain <id>       show why one finding was reported, by its id
         --findings-db <path> record this run's findings, with their history
         --models <dir>       load `.qed` models for procedures with no source
@@ -75,6 +97,15 @@ mod exit {
     pub fn tool_error() -> ExitCode {
         ExitCode::from(2)
     }
+    /// A malformed command line. Same code as a tool error: in both cases the
+    /// run did not happen, which is what a caller needs to distinguish from a
+    /// clean result.
+    pub fn usage() -> ExitCode {
+        ExitCode::from(2)
+    }
+    pub fn clean() -> ExitCode {
+        CLEAN
+    }
 }
 
 fn main() -> ExitCode {
@@ -102,6 +133,7 @@ fn main() -> ExitCode {
 
     match args.first().map(String::as_str) {
         Some("check") => check(&args[1..]),
+        Some("build") => build::run(&args[1..], &options),
         Some("analyze") => analyze::run(&args[1..], &options),
         Some("checkers") => checkers(&args[1..]),
         Some("findings") => findings(&args[1..]),
@@ -192,7 +224,7 @@ fn check(args: &[String]) -> ExitCode {
             "--print" => print = true,
             // `--quiet` was this flag's name before `-v` existed. It reads as
             // log control now, and this is output control, so it was renamed.
-            "--errors-only" | "--quiet" => errors_only = true,
+            "--errors-only" => errors_only = true,
             other if other.starts_with('-') => {
                 error!(option = other, "unknown option");
                 eprintln!("qed: unknown option `{other}`\n\n{USAGE}");

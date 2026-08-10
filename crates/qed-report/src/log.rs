@@ -14,11 +14,34 @@ pub struct IssueLog {
     issues: Vec<Issue>,
     seen: HashSet<(&'static str, String, String, String)>,
     suppressed: usize,
+    coverage: Coverage,
 }
 
 impl IssueLog {
     pub fn new() -> IssueLog {
         IssueLog::default()
+    }
+
+    /// What the run could not look at. Rendered with the findings, because a
+    /// report of what was found means little without it.
+    pub fn coverage(&self) -> &Coverage {
+        &self.coverage
+    }
+
+    pub fn set_coverage(&mut self, coverage: Coverage) {
+        self.coverage = coverage;
+    }
+
+    /// Say which artifact these findings were found in.
+    ///
+    /// Set after an artifact's analysis rather than at report time, because
+    /// the artifact is the *scope the analysis ran in* — the same procedure
+    /// analyzed under two artifacts is two analyses, and a finding from one of
+    /// them is not evidence about the other.
+    pub fn tag_artifact(&mut self, artifact: &str) {
+        for issue in &mut self.issues {
+            issue.artifacts = vec![artifact.to_string()];
+        }
     }
 
     /// Record a finding. Returns whether it was new.
@@ -191,5 +214,84 @@ mod tests {
         log.report(issue(20, "b"));
         let lines: Vec<u32> = log.issues().iter().map(|i| i.loc.line).collect();
         assert_eq!(lines, [10, 20, 30]);
+    }
+}
+
+// ------------------------------------------------------------------ coverage
+
+/// What the run could not look at.
+///
+/// A checker reports what it found. This reports what was never examined,
+/// which is the other half of an honest answer and the half tools normally
+/// leave out.
+///
+/// The failure mode it exists for: lowering is all-or-nothing per procedure,
+/// so a construct the frontend cannot model does not degrade a body — it
+/// removes the procedure from every analysis. Without this, the run prints
+/// "No issues found." and exits 0 over code it never read, which is
+/// indistinguishable from a clean result and much worse than a false positive.
+/// A reader can argue with a false positive; nobody can argue with silence.
+///
+/// This is the same principle as [`crate::Approximation::ModelUsed`] — say
+/// where the gap is, rather than leaving someone to guess why a known bug was
+/// not found.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Coverage {
+    /// Procedures with a body, which the checkers ran over.
+    pub analyzed: usize,
+    /// Procedures declared without a body. Some are genuinely external —
+    /// `malloc`, a vendor SDK — and some are ours, refused by the frontend.
+    pub without_body: usize,
+    /// Of those, the ones **called from analyzed code**. This is the number
+    /// that matters: an unused declaration costs nothing, while a called one
+    /// is a hole in the middle of a result.
+    pub called_without_body: Vec<String>,
+    /// Procedures whose analysis consulted a model rather than real source.
+    pub modelled: usize,
+}
+
+impl Coverage {
+    /// Procedures the frontend was asked about, whether or not it managed one.
+    pub fn total(&self) -> usize {
+        self.analyzed + self.without_body
+    }
+
+    /// Is there anything here a reader needs to know?
+    ///
+    /// An external declaration nobody calls is not worth a line of output; a
+    /// called one is.
+    pub fn is_noteworthy(&self) -> bool {
+        !self.called_without_body.is_empty() || self.modelled > 0
+    }
+}
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::Coverage;
+
+    #[test]
+    fn an_uncalled_declaration_is_not_worth_reporting() {
+        // Every C program declares `malloc` and `printf`. Naming them on every
+        // run trains a reader to skip the section, which defeats the point of
+        // having one.
+        let quiet = Coverage {
+            analyzed: 10,
+            without_body: 40,
+            called_without_body: Vec::new(),
+            modelled: 0,
+        };
+        assert!(!quiet.is_noteworthy());
+        assert_eq!(quiet.total(), 50);
+    }
+
+    #[test]
+    fn a_called_declaration_is() {
+        let loud = Coverage {
+            analyzed: 10,
+            without_body: 1,
+            called_without_body: vec!["vendor_sdk_read".to_string()],
+            modelled: 0,
+        };
+        assert!(loud.is_noteworthy());
     }
 }

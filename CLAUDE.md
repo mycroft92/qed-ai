@@ -117,7 +117,7 @@ Each crate depends only on those above it.
 |---|---|
 | `qed-ir` | Level 1: `Typ`, `Tenv`, `Exp`, `Instr`, `Procdesc`, `Procname`, interners |
 | `qed-textual` | Parser and printer for the textual IR; the frontend contract |
-| `qed-frontend-c` | Drives the Clang plugin, ingests textual IR, builds a `Tenv` |
+| `qed-frontend-c` | Drives the Clang plugin: one compile command in, textual IR out |
 | `qed-absint` | Level 2: domain traits, combinators, CFG views, WTO fixpoint |
 | `qed-report` | `IssueType` registry, `IssueLog`, traces, source anchoring, JSON/SARIF output |
 | `qed-findings` | Findings kept across runs, with source, for reporting tools to read |
@@ -322,6 +322,60 @@ and full C++ support requires the real `clang::Stmt`/`clang::Decl` hierarchy.
 **Boundary rule: the plugin emits text and nothing else.** No analysis, no
 lowering decisions that need program-wide knowledge, no cleverness. If C++ is
 doing something a Rust crate could do, move it.
+
+### Two phases, deliberately separable
+
+```
+qed build   --spec build.json     compile commands -> one .qed per unit
+qed analyze --spec build.json     pool per artifact -> findings
+```
+
+**Phase one needs the toolchain; phase two needs only text.** Lowering a
+translation unit requires the exact flags it was compiled with — `-I`, `-D`,
+`-std`, the target triple — and those exist only on the machine that built it.
+A translation unit is a file *plus* its flags; lowering `parse.c` without the
+`-DFEATURE_X` the build used produces IR for a program nobody compiled.
+
+Phase two reads `.qed` files and nothing else. No compiler, no headers, no
+build tree. So a full build can run on a build machine and the analysis in CI
+days later, which is what the summary cache was designed for and what
+`crates/qed-cli/tests/spec.rs` pins by deleting the source before analyzing.
+
+The **artifact**, not the file, is the unit of analysis. A translation unit on
+its own cannot answer an interprocedural question: `parse.c` calling
+`validate()` from `check.c` sees only a declaration. Each artifact is analyzed
+in its own context with its own summary store, because a procedure resolved in
+one artifact may be genuinely unknown in another — and a unit linked into two
+executables really is two programs.
+
+Loose `.qed` files on the command line synthesize a one-artifact spec, so
+single-file mode is the same code path rather than a second one that drifts.
+
+### Coverage is measured, not assumed
+
+Lowering is all-or-nothing per procedure: a construct the walker cannot model
+abandons the body, and the emitter writes a bodiless `declare`. That is the
+right call — a body with a hole in it would be worse — but it has a failure
+mode worth stating plainly:
+
+> **A refused procedure is invisible to every checker, and the run still exits
+> 0.** Not a false positive. No answer at all, reported as success.
+
+A frontend's own fixtures cannot find this. They are written in the vocabulary
+of what the lowering already supports, so they pass forever while half of real
+code is skipped. Only code nobody here wrote can find it: string literals,
+enum constants, aggregate initializers and `static` locals were each removing
+whole files from analysis, and every one was found by running over a real
+library rather than by reading the code.
+
+So `benchmarks/` is part of the frontend's contract, not a nicety. It lowers
+six pinned real-world C corpora and reports **coverage** — procedures with a
+body over procedures attempted — against checked-in baselines. The failure
+histogram underneath is the frontend worklist, ordered by how many procedures
+each missing construct actually costs.
+
+Baselines are a ratchet. A change that lowers coverage needs a reason in the
+commit message.
 
 ---
 

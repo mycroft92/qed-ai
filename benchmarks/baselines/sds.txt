@@ -1,0 +1,8 @@
+corpus:    sds
+source:    antirez/sds @ 5347739b1581
+lowered:   47 / 49 procedures (95.9%)
+types:     5
+globals:   2
+
+refused, by reason:
+     2  variadic functions are not modelled

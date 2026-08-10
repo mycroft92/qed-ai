@@ -5,6 +5,10 @@ type Owner {
   p : *i32;
 }
 
+type lambda_15_28 {
+  method lambda_15_28::operator__<_ZZ6lambdaiENK3$_0clEv>;
+}
+
 declare allocate<_Z8allocatev>() : i32 !9:5
 
 declare identity<_Z8identityIiET_S0_>(&x : i32) : i32 !11:25

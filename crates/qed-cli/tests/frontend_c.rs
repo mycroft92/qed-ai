@@ -64,7 +64,7 @@ fn unsupported_constructs_become_bodiless_declarations() {
 
     // What we model gets a body; what we do not is declared, never faked.
     assert_eq!(defined, vec!["fine"], "declared: {declared:?}");
-    for name in ["comma", "gnu_elvis", "variadic"] {
+    for name in ["gnu_elvis", "variadic"] {
         assert!(
             declared.iter().any(|d| d == name),
             "`{name}` should be declared without a body; declared: {declared:?}"

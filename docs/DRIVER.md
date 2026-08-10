@@ -214,3 +214,35 @@ and threads will not help.
   1(2), 1972.
 - Cousot & Cousot, *Static determination of dynamic properties of recursive
   procedures*, 1977 — the origin of summary-based interprocedural analysis.
+
+---
+
+## Artifacts and the cache
+
+The artifact is the unit of analysis, and it is also the unit of *caching*.
+
+Each artifact gets its own `SummaryStore` in memory and its own key namespace
+on disk (`Cache::for_artifact`). The same procedure analyzed under two
+artifacts is two analyses — a callee resolved in one may be genuinely unknown
+in another — so their summaries are not interchangeable, and neither artifact
+can read or evict the other's entries.
+
+That last part is not only correctness. `Cache::retain` prunes deleted code by
+comparing what the cache holds against what the run analyzed; unscoped, a
+second artifact's run saw the first's procedures as deleted and removed them,
+so a multi-artifact build could never warm its cache at all. See
+[`crates/qed-summaries/bug_summaries/002`](../crates/qed-summaries/bug_summaries/002-the-cache-did-not-know-about-artifacts.md).
+
+### Parallelism across artifacts
+
+Artifacts are independent by construction, so they are the coarsest and
+cheapest parallelism available — no shared summary state, no cross-invalidation,
+no coordination beyond merging the findings.
+
+The store is ready: `for_artifact` is cheap, the `redb` handle is shared behind
+an `Arc`, `redb` allows concurrent reads and serializes writes, and disjoint key
+ranges mean two artifacts cannot collide. A test writes eight artifacts from
+eight threads and checks that none loses an entry.
+
+The driver still runs them one after another. Turning that on is a scheduling
+change, not a storage one.

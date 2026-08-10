@@ -117,3 +117,30 @@ fn duplicate_node_labels_are_rejected() {
             .unwrap_err();
     assert!(error.message.contains("duplicate"), "{error}");
 }
+
+#[test]
+fn float_literals_may_carry_an_exponent() {
+    // `DBL_EPSILON` in cJSON, which Clang prints as `2.2204460492503131E-16`.
+    // The lexer stopped at the `E` and reported `expected ')'`, so a whole
+    // translation unit failed to parse over one constant. See
+    // `bug_summaries/001`.
+    for text in [
+        "1e10", "1E10", "2.5e-16", "2.5E-16", "3e+8", "0.5e0", "7E2",
+    ] {
+        let source = format!("define f() : f64 {{\n  #a:\n    ret {text}\n}}\n");
+        let module = qed_textual::parse_module(&source)
+            .unwrap_or_else(|error| panic!("`{text}` should lex as a float: {error}"));
+        let printed = qed_textual::print_module(&module);
+        qed_textual::parse_module(&printed)
+            .unwrap_or_else(|error| panic!("`{text}` did not round-trip: {error}"));
+    }
+}
+
+#[test]
+fn an_exponent_is_only_consumed_when_digits_follow() {
+    // `1` then the identifier `e` — not a malformed float. The lexer must not
+    // swallow the `e`, or an expression like `1 e` would fail with a confusing
+    // message from the wrong place.
+    let module = qed_textual::parse_module("define f() : i32 {\n  #a:\n    ret 12\n}\n").unwrap();
+    assert_eq!(module.procedures.len(), 1);
+}

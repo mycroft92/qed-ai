@@ -6,6 +6,38 @@ type Box {
   method Box::scaled<_ZN3Box6scaledEi>;
 }
 
+type lambda_10_12 {
+  method lambda_10_12::operator__<_ZZ11no_capturesiENK3$_0clEi>;
+}
+
+type lambda_15_12 {
+  method lambda_15_12::operator__<_ZZ16capture_by_valueiENK3$_0clEi>;
+}
+
+type lambda_23_12 {
+  method lambda_23_12::operator__<_ZZ20capture_by_referenceiENK3$_0clEi>;
+}
+
+type lambda_30_12 {
+  method lambda_30_12::operator__<_ZZ14mixed_capturesiiENK3$_0clEi>;
+}
+
+type lambda_41_14 {
+  method lambda_41_14::operator__<_ZZN3Box6scaledEiENKUliE_clEi>;
+}
+
+type lambda_48_16 {
+  method lambda_48_16::operator__<_ZZ6nestediENK3$_0clEi>;
+}
+
+type lambda_49_18 {
+  method lambda_49_18::operator__<_ZZZ6nestediENK3$_0clEiENKUliE_clEi>;
+}
+
+type lambda_58_15 {
+  method lambda_58_15::operator__<_ZZ16discarded_resultiENK3$_0clEi>;
+}
+
 define no_captures<_Z11no_capturesi>(&x : i32) : i32 !9:5 {
   local &f : lambda_10_12;
 

@@ -298,7 +298,22 @@ Named so that scope stays where it is:
 
 ---
 
-## 7. What lands first
+## 7. Status
+
+| | State |
+|---|---|
+| `analyze` over loose `.qed` files | **built** |
+| the `Spec` type, synthesis, validation | **built** (`crates/qed-cli/src/spec.rs`) |
+| `--spec` parsing, with schema-version and consistency checks | **built** |
+| `qed build --spec` — phase one, parallel over units | **built** |
+| per-artifact analysis, each with its own summary store | **built** |
+| findings tagged with the artifact they were found in | **built** |
+| coverage reported: what had no body, and what called it | **built** |
+| `spec/schema.json` and `qed check --spec` | not built |
+| `content_hash` used for staleness | not built — the summary cache hashes IR instead |
+| the capture tool that *produces* a spec | deliberately elsewhere |
+
+## 8. What landed first
 
 The minimum coherent `analyze`: spec synthesis from loose files, module loading,
 one checker, an `IssueLog`, and text plus JSON output. SARIF once the finding

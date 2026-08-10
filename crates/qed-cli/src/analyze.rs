@@ -17,33 +17,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use tracing::{error, info, info_span, warn};
 
-/// One thing to analyze. Today always a `.qed` file; once a real spec exists
-/// this carries the compile-unit id and artifact membership too.
-struct Unit {
-    path: PathBuf,
-    artifact: String,
-}
-
-/// A synthesized spec. The real one is parsed from JSON and is not built yet.
-struct Spec {
-    units: Vec<Unit>,
-}
-
-impl Spec {
-    /// The degenerate spec: every named file is its own compile unit, and all
-    /// of them belong to one artifact.
-    fn synthesize(paths: &[&str]) -> Spec {
-        Spec {
-            units: paths
-                .iter()
-                .map(|path| Unit {
-                    path: PathBuf::from(path),
-                    artifact: qed_report::DEFAULT_ARTIFACT.to_string(),
-                })
-                .collect(),
-        }
-    }
-}
+use crate::spec::Spec;
 
 #[derive(Default)]
 struct Options {
@@ -95,6 +69,7 @@ enum Format {
 pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
     let mut options = Options::default();
     let mut paths: Vec<&str> = Vec::new();
+    let mut spec_path: Option<PathBuf> = None;
     let mut at = 0;
 
     while at < args.len() {
@@ -197,11 +172,14 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
                 at += 1;
             }
             "--spec" => {
-                // The parser and the schema are the next piece of work; the
-                // synthesized path already exercises the same `Spec` type.
-                error!("--spec is not implemented yet");
-                eprintln!("qed: --spec is not implemented yet; pass .qed files directly");
-                return exit::tool_error();
+                match args.get(at + 1) {
+                    Some(path) => spec_path = Some(PathBuf::from(path)),
+                    None => {
+                        eprintln!("qed: `--spec` needs a path");
+                        return exit::tool_error();
+                    }
+                }
+                at += 1;
             }
             other if other.starts_with('-') => {
                 error!(option = other, "unknown option");
@@ -213,7 +191,7 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
         at += 1;
     }
 
-    if paths.is_empty() {
+    if paths.is_empty() && spec_path.is_none() {
         error!("no input files");
         eprintln!("qed: nothing to analyze");
         return exit::tool_error();
@@ -240,7 +218,59 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
         warn!(%error, "could not set the thread count; using the default");
     }
 
-    let spec = Spec::synthesize(&paths);
+    // Loose files and a captured build are the *same* thing to everything
+    // downstream: loose files synthesize a one-artifact spec. A second code
+    // path would drift, and the drift would surface as findings that appear in
+    // one mode and not the other.
+    if options.sequential && options.jobs.is_some_and(|n| n > 1) {
+        // Not the same knob: `--jobs` sizes the worker pool, `--sequential`
+        // bypasses the scheduler. Asking for both is a contradiction, and
+        // silently letting one win hides which.
+        error!("--sequential contradicts --jobs");
+        eprintln!(
+            "qed: `--sequential` bypasses the parallel scheduler, so `--jobs <n>` has\n     nothing to size. Pass one or the other."
+        );
+        return exit::tool_error();
+    }
+
+    let spec = match &spec_path {
+        Some(path) => {
+            if !paths.is_empty() {
+                eprintln!("qed: pass either `--spec` or a list of files, not both");
+                return exit::tool_error();
+            }
+            match Spec::load(path) {
+                Ok(spec) => spec,
+                Err(error) => {
+                    error!(%error, "cannot load the spec");
+                    eprintln!("qed: {error}");
+                    return exit::tool_error();
+                }
+            }
+        }
+        None => Spec::synthesize(&paths),
+    };
+
+    let orphans = spec.orphans();
+    if !orphans.is_empty() {
+        // Almost always a capture that saw the compiles and missed the link.
+        // Silently analyzing less than the user thinks is the failure to avoid.
+        warn!(count = orphans.len(), "units belong to no artifact");
+        eprintln!(
+            "qed: {} unit(s) belong to no artifact and were not analyzed",
+            orphans.len()
+        );
+    }
+
+    // The artifact is the unit of analysis, not the file. A translation unit
+    // on its own cannot answer an interprocedural question — `parse.c` calling
+    // `validate()` from `check.c` sees only a declaration — so the pool that
+    // gets a call graph is the set of units that were linked together.
+    //
+    // Each artifact is analyzed in its own context, with its own summary
+    // store: a procedure may be resolved in one artifact and unknown in
+    // another, and that difference is real rather than an inconsistency.
+    let groups = spec.by_artifact();
 
     let span = info_span!("analyze", units = spec.units.len(), checkers = checkers.len());
     let _entered = span.enter();
@@ -250,30 +280,7 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
         "starting"
     );
 
-    // Every unit is loaded before anything is analyzed: the call graph spans
-    // them, and scheduling callees-first is not possible one file at a time.
-    let mut modules = Vec::new();
     let mut tool_error = false;
-    for unit in &spec.units {
-        let span = info_span!("unit", path = %unit.path.display(), artifact = unit.artifact);
-        let _entered = span.enter();
-
-        match load(&unit.path) {
-            Some(module) => modules.push(module),
-            None => tool_error = true,
-        }
-    }
-
-    // Which file each procedure came from, so findings can be anchored back to
-    // source once the driver has finished mixing modules together.
-    let mut source_of: HashMap<String, qed_ir::Symbol> = HashMap::new();
-    for module in &modules {
-        if let Some(file) = module.source_file {
-            for proc in &module.procedures {
-                source_of.insert(proc.name().to_string(), file);
-            }
-        }
-    }
 
     // Model units, loaded before analysis. A load error here is fatal: a model
     // silently missing would change every finding that depended on it.
@@ -297,8 +304,46 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
         );
     }
 
-    let borrowed: Vec<&Module> = modules.iter().collect();
+    // Which file each procedure came from, so findings can be anchored back to
+    // source once the driver has finished mixing modules together.
+    let mut source_of: HashMap<String, qed_ir::Symbol> = HashMap::new();
+    let mut log = qed_report::IssueLog::new();
+    let mut modules: Vec<Module> = Vec::new();
+    let mut incremental = false;
+    let mut converged = true;
+    let mut analyzed_total = 0usize;
+
+    for (artifact, units) in &groups {
+        let span = info_span!("artifact", id = %artifact.id, units = units.len());
+        let _entered = span.enter();
+
+        // Every unit of this artifact is loaded before any of it is analyzed:
+        // the call graph spans them, and scheduling callees-first cannot be
+        // done one file at a time.
+        let mut group_modules: Vec<Module> = Vec::new();
+        for unit in units {
+            let path = spec.ir_path(unit);
+            let span = info_span!("unit", id = %unit.id, path = %path.display());
+            let _entered = span.enter();
+            match load(&path) {
+                Some(module) => group_modules.push(module),
+                None => tool_error = true,
+            }
+        }
+        for module in &group_modules {
+            if let Some(file) = module.source_file {
+                for proc in &module.procedures {
+                    source_of.insert(proc.name().to_string(), file);
+                }
+            }
+        }
+
+    let borrowed: Vec<&Module> = group_modules.iter().collect();
     let borrowed_models: Vec<&Module> = model_modules.iter().collect();
+    // A fresh store per artifact. Summaries must not leak between artifacts:
+    // a procedure resolved in one may be genuinely unknown in another, and
+    // carrying the summary across would claim knowledge the link does not
+    // support.
     let summaries = SummaryStore::new();
     let run_checkers = |ctx: &qed_driver::AnalysisCtx<'_>, log: &mut qed_report::IssueLog| {
         for checker in &checkers {
@@ -306,8 +351,10 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
         }
     };
 
-    let mut incremental = false;
-    let outcome = match open_cache(&options) {
+    // Scoped to this artifact. Two artifacts share one file but never each
+    // other's entries, which is what keeps them independent — and what will
+    // let them run concurrently.
+    let outcome = match open_cache(&options).map(|c| c.map(|c| c.for_artifact(&artifact.id))) {
         Err(code) => return code,
         // Incremental: analyze what changed and whatever its summaries reach.
         Ok(Some(cache)) if !options.rebuild => {
@@ -354,11 +401,13 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
     };
 
     if !outcome.converged() {
+        converged = false;
         warn!(
             components = outcome.non_convergent.len(),
             "some summaries did not stabilize; findings resting on them are guesses"
         );
     }
+    analyzed_total += outcome.procedures_analyzed;
     info!(
         analyzed = outcome.procedures_analyzed,
         waves = outcome.waves,
@@ -366,7 +415,7 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
         "scheduling finished"
     );
 
-    let mut log = outcome.log;
+    let mut group_log = outcome.log;
 
     // Findings *inside* a model are noise — nobody wants a dead-store report in
     // a stub. Findings that merely *rest on* one keep it, recorded as an
@@ -379,8 +428,8 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
             .map(|proc| proc.name().to_string())
             .collect();
         let calls_models = modelled_callees_by_procedure(&borrowed, &modelled);
-        log.retain(|issue| !modelled.contains(&issue.procedure.to_string()));
-        log.annotate(|issue| {
+        group_log.retain(|issue| !modelled.contains(&issue.procedure.to_string()));
+        group_log.annotate(|issue| {
             calls_models
                 .get(&issue.procedure.to_string())
                 .map(|names| {
@@ -395,7 +444,40 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
         });
     }
 
+        // Findings carry the artifact they were found in, so a report over a
+        // multi-artifact build says *where* as well as what.
+        group_log.tag_artifact(&artifact.id);
+        log.merge(group_log);
+        modules.extend(group_modules);
+    }
+
+    if tool_error && modules.is_empty() {
+        return exit::tool_error();
+    }
+
+    // Every run says what it did. With a cache that is "analyzed 2, reused
+    // 847"; without one it is this. A full build from a spec is a first-class
+    // mode — the nightly, the first run on a machine, any run before a cache
+    // exists — so this is a description, not a warning.
+    //
+    // Said only for `--spec`: single-file mode is interactive and the count
+    // would be noise.
+    if options.cache.is_none() && spec_path.is_some() {
+        info!(analyzed = analyzed_total, "full analysis");
+        eprintln!("qed: analyzed {analyzed_total} procedure(s) in full (no cache)");
+    }
+
     log.anchor_by(|issue| source_of.get(&issue.procedure.to_string()).copied());
+
+    // What the run could *not* look at. Reported for the same reason
+    // `ModelUsed` is: a result set means nothing without knowing what it was
+    // drawn from, and "No issues found" over a procedure the frontend refused
+    // is indistinguishable from a clean answer. See `qed_report::Coverage`.
+    let all: Vec<&Module> = modules.iter().collect();
+    log.set_coverage(coverage_of(&all, &model_modules));
+    if !converged {
+        warn!("some summaries did not stabilize");
+    }
 
     let tool = ToolInfo {
         name: "qed",
@@ -439,12 +521,15 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
     if let Some(path) = &options.diagnostic {
         let bundle = crate::diagnostic::Bundle {
             tool: &tool,
-            units: modules
+            units: spec
+                .units
                 .iter()
-                .zip(&spec.units)
-                .map(|(_, unit)| crate::diagnostic::Unit {
-                    path: unit.path.display().to_string(),
-                    ir: std::fs::read_to_string(&unit.path).unwrap_or_default(),
+                .map(|unit| {
+                    let path = spec.ir_path(unit);
+                    crate::diagnostic::Unit {
+                        path: path.display().to_string(),
+                        ir: std::fs::read_to_string(&path).unwrap_or_default(),
+                    }
                 })
                 .collect(),
             report_text: qed_report::text_with_source(&log, &tool, &mut sources),
@@ -504,6 +589,17 @@ fn select(options: &Options) -> Option<Vec<&'static Registered>> {
         None => qed_checkers::defaults(),
     };
     chosen.retain(|checker| !options.disabled.iter().any(|name| name == checker.name));
+    // Running nothing and printing "No issues found." is a clean bill of
+    // health from an analysis that never happened — the same failure mode as a
+    // procedure the frontend refused, and the one this tool goes out of its
+    // way not to have. `--checkers x --disable x` is a mistake, not a request.
+    if chosen.is_empty() {
+        error!("no checkers left to run");
+        eprintln!(
+            "qed: `--checkers`/`--disable` leave no checkers to run, so there would be\n     nothing to report. Drop one of them, or use `qed checkers list`."
+        );
+        return None;
+    }
     Some(chosen)
 }
 
@@ -554,10 +650,19 @@ fn load(path: &std::path::Path) -> Option<Module> {
 /// should never be invisible.
 fn open_cache(options: &Options) -> Result<Option<qed_summaries::Cache>, ExitCode> {
     let Some(path) = &options.cache else {
-        if options.require_warm {
-            error!("--require-warm needs --cache");
-            eprintln!("qed: `--require-warm` needs `--cache <path>`");
-            return Err(exit::tool_error());
+        // Both of these modify a cache, so neither means anything without one.
+        // `--require-warm` already said so; `--rebuild` used to be a silent
+        // no-op, which is worse than an error — someone asking for a rebuild
+        // and getting an ordinary run has no way to tell.
+        for (flag, set) in [
+            ("--require-warm", options.require_warm),
+            ("--rebuild", options.rebuild),
+        ] {
+            if set {
+                error!(flag, "needs --cache");
+                eprintln!("qed: `{flag}` needs `--cache <path>`");
+                return Err(exit::tool_error());
+            }
         }
         return Ok(None);
     };
@@ -899,4 +1004,86 @@ fn modelled_callees_by_procedure(
         }
     }
     out
+}
+
+/// Count what was and was not analyzed.
+///
+/// The interesting figure is not how many declarations a module has — every C
+/// program declares `malloc` — but how many of them are **called from code
+/// that was analyzed**. A declaration nobody calls costs nothing; a called one
+/// is a hole in the middle of a result, because the analysis has to assume the
+/// call could do anything.
+fn coverage_of(modules: &[&Module], models: &[Module]) -> qed_report::Coverage {
+    use std::collections::HashSet;
+
+    let defined: HashSet<String> = modules
+        .iter()
+        .flat_map(|module| module.procedures.iter())
+        .filter(|proc| proc.attrs.is_defined)
+        .map(|proc| proc.name().to_string())
+        .collect();
+
+    let modelled: HashSet<String> = models
+        .iter()
+        .flat_map(|module| module.procedures.iter())
+        .filter(|proc| proc.attrs.is_defined)
+        .map(|proc| proc.name().to_string())
+        .collect();
+
+    // A procedure may be declared in one unit and defined in another, which is
+    // the normal shape of a multi-file program — so "no body" means no body
+    // *anywhere*, not "declared here".
+    let mut without_body: HashSet<String> = HashSet::new();
+    for module in modules {
+        for decl in &module.declarations {
+            let name = decl.name.to_string();
+            if !defined.contains(&name) && !modelled.contains(&name) {
+                without_body.insert(name);
+            }
+        }
+    }
+
+    let mut called: Vec<String> = HashSet::<String>::from_iter(
+        modules
+            .iter()
+            .flat_map(|module| module.procedures.iter())
+            .filter(|proc| proc.attrs.is_defined)
+            .flat_map(|proc| proc.nodes().iter())
+            .flat_map(|node| node.instrs.iter())
+            .filter_map(|instr| match instr {
+                qed_ir::Instr::Call {
+                    callee: qed_ir::Exp::Const(qed_ir::Const::Fun(name)),
+                    ..
+                } => Some(name.to_string()),
+                _ => None,
+            })
+            .filter(|name| without_body.contains(name)),
+    )
+    .into_iter()
+    .collect();
+    // Stable output: a report that reorders between runs is not diffable.
+    called.sort();
+
+    let modelled_and_used = modules
+        .iter()
+        .flat_map(|module| module.procedures.iter())
+        .flat_map(|proc| proc.nodes().iter())
+        .flat_map(|node| node.instrs.iter())
+        .filter_map(|instr| match instr {
+            qed_ir::Instr::Call {
+                callee: qed_ir::Exp::Const(qed_ir::Const::Fun(name)),
+                ..
+            } => Some(name.to_string()),
+            _ => None,
+        })
+        .filter(|name| modelled.contains(name))
+        .collect::<HashSet<_>>()
+        .len();
+
+    qed_report::Coverage {
+        analyzed: defined.len(),
+        without_body: without_body.len(),
+        called_without_body: called,
+        modelled: modelled_and_used,
+    }
 }

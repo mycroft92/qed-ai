@@ -359,6 +359,7 @@ dependencies = [
  "qed-checkers",
  "qed-driver",
  "qed-findings",
+ "qed-frontend-c",
  "qed-ir",
  "qed-report",
  "qed-summaries",
@@ -366,6 +367,7 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "thiserror",
  "tracing",
  "tracing-subscriber",
 ]
@@ -403,6 +405,14 @@ dependencies = [
  "redb",
  "serde",
  "serde_json",
+ "thiserror",
+ "tracing",
+]
+
+[[package]]
+name = "qed-frontend-c"
+version = "0.1.0"
+dependencies = [
  "thiserror",
  "tracing",
 ]

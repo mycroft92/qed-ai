@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/qed-ir",
     "crates/qed-textual",
+    "crates/qed-frontend-c",
     "crates/qed-cli",
     "crates/qed-absint",
     "crates/qed-report",
@@ -21,6 +22,7 @@ members = [
 default-members = [
     "crates/qed-ir",
     "crates/qed-textual",
+    "crates/qed-frontend-c",
     "crates/qed-absint",
     "crates/qed-report",
     "crates/qed-checkers",
@@ -42,6 +44,7 @@ repository = "https://github.com/mycroft92/qed-ai"
 [workspace.dependencies]
 qed-ir = { path = "crates/qed-ir" }
 qed-textual = { path = "crates/qed-textual" }
+qed-frontend-c = { path = "crates/qed-frontend-c" }
 
 qed-absint = { path = "crates/qed-absint" }
 qed-report = { path = "crates/qed-report" }

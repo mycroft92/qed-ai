@@ -1,0 +1,8 @@
+corpus:    logc
+source:    rxi/log.c @ f9ea34994bd5
+lowered:   11 / 12 procedures (91.7%)
+types:     6
+globals:   2
+
+refused, by reason:
+     1  variadic functions are not modelled

@@ -1,14 +1,12 @@
 .language = c
 .source = "unsupported.c"
 
-declare comma(&a : i32) : i32 !8:5
-
-declare gnu_elvis(&a : i32) : i32 !10:5
+declare gnu_elvis(&a : i32) : i32 !8:5
 
 declare variadic(&n : i32) : i32 !12:5
 
-define fine(&a : i32) : i32 !16:5 {
+define fine(&a : i32) : i32 !14:5 {
   #entry [start]:
-    %n0 = load &a : i32 !16:26
+    %n0 = load &a : i32 !14:26
     ret %n0 + 1
 }

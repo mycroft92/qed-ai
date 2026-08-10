@@ -46,6 +46,25 @@ public:
   /// emitter for each class `takePendingLambdas` handed back.
   std::string lowerCallOperator(const clang::CXXRecordDecl *Lambda);
 
+  /// `static` locals met while lowering the last procedure. They are globals,
+  /// so the module emitter declares them alongside file-scope variables.
+  std::vector<const clang::VarDecl *> takePendingStatics() {
+    return std::move(StaticLocals);
+  }
+
+  /// The module-level name a variable with global storage is known by.
+  ///
+  /// A file-scope variable keeps its own name. A `static` local cannot: two
+  /// procedures may each declare `static int counter`, and a file-scope
+  /// `counter` may exist besides, so the owning procedure qualifies it. `$` is
+  /// a legal continuation character in the textual IR and cannot occur in a C
+  /// identifier, which is exactly what a mangling separator needs to be.
+  ///
+  /// Both the use site (`lvalue`) and the declaration site (the module
+  /// emitter) go through here — if they ever disagreed the IR would reference
+  /// an undeclared global, so there is one implementation and no second copy.
+  static std::string globalName(const clang::VarDecl *VD);
+
 private:
   /// How a lambda body refers to one of its captures.
   struct CaptureBinding {
@@ -121,6 +140,41 @@ private:
   /// the initializer's *address*, not its value.
   std::string valueFor(const clang::Expr *E, clang::QualType Target);
 
+  /// Store `Init` into the storage at `Addr`, which holds a `Ty`.
+  ///
+  /// A scalar initializer is one `store`. An aggregate one — `{1, 2}` — is not
+  /// a value the IR has any way to denote, so it becomes a store per member,
+  /// addressed through `Lfield` and `Lindex` exactly as an ordinary assignment
+  /// would be. That keeps field identity intact, which is the whole reason
+  /// `Lfield` stays symbolic (CLAUDE.md, "Level 1").
+  void initialize(const std::string &Addr, clang::QualType Ty,
+                  const clang::Expr *Init);
+  /// The aggregate cases of `initialize`, once the initializer is known to be
+  /// a list and has been put in semantic form.
+  void initializeRecord(const std::string &Addr, const clang::RecordDecl *RD,
+                        const clang::InitListExpr *List);
+  void initializeArray(const std::string &Addr, clang::QualType Ty,
+                       const clang::InitListExpr *List);
+  /// Write the zero of `Ty` at `Addr`, recursing through aggregates.
+  ///
+  /// C zero-fills whatever an initializer list leaves out, and saying so
+  /// explicitly is worth more than it costs: a checker that cannot see the
+  /// zero has to treat the storage as uninitialized, and would then report a
+  /// read of it.
+  void zeroInitialize(const std::string &Addr, clang::QualType Ty,
+                      clang::SourceLocation SLoc);
+  /// A ceiling on the stores one declaration's initializer may expand into.
+  ///
+  /// `static uint8_t table[65536] = {0}` is ordinary embedded C and would
+  /// otherwise emit 65536 stores into a single node, which costs more in every
+  /// downstream fixpoint than the information is worth. Past the budget the
+  /// remaining elements are simply not written, and unwritten storage reads as
+  /// unknown — the conservative direction, and the same thing that happens for
+  /// any array the frontend cannot see through.
+  static constexpr unsigned kInitializerBudget = 64;
+  /// How many more member stores this declaration may emit.
+  unsigned InitBudget = 0;
+
   /// A lambda becomes a first-class closure: the call operator's procedure name
   /// plus the environment it carries.
   std::string lambda(const clang::LambdaExpr *E);
@@ -155,6 +209,10 @@ private:
   /// Lambda classes met while lowering, whose call operators still need
   /// emitting. The module emitter drains this after each procedure.
   std::vector<const clang::CXXRecordDecl *> PendingLambdas;
+
+  /// `static` locals met while lowering, which the emitter declares as
+  /// globals. Drained after each procedure, like `PendingLambdas`.
+  std::vector<const clang::VarDecl *> StaticLocals;
 
   /// Targets for `break` and `continue`, innermost last.
   struct LoopTargets {

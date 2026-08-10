@@ -1,0 +1,5 @@
+corpus:    cjson
+source:    DaveGamble/cJSON @ acc76239bee0
+lowered:   112 / 112 procedures (100.0%)
+types:     6
+globals:   4
