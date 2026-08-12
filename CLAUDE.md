@@ -11,8 +11,10 @@ engine in between.
 This document is the standing reference for what QED is and the rules that keep
 it coherent. Read it before making structural changes.
 
-Six companion documents go deeper:
+These companion documents go deeper:
 
+- [`docs/ROADMAP.md`](docs/ROADMAP.md) — the milestone being built toward,
+  the infrastructure each checker waits on, and the order it lands in.
 - [`docs/IR.md`](docs/IR.md) — the core IR's design decisions, what was left
   out, and the test for a proposed addition.
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — how the pieces interlock and
@@ -459,3 +461,9 @@ The sequence matters; each step exercises the previous one's weak points.
    null-dereference, then use-after-free, then leaks, in that order.
 8. **Path conditions** — a purpose-built arithmetic domain. Still no SMT.
 9. **Incremental analysis** — once everything above is stable.
+
+Steps 7 and 8 are the spine of a longer plan.
+[`docs/ROADMAP.md`](docs/ROADMAP.md) states the milestone they serve —
+capability parity with Infer on C and C++ — and what each remaining checker is
+waiting on. Read it before proposing a new checker: the answer to "why not this
+one first" is usually a piece of infrastructure that does not exist yet.

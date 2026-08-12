@@ -1,0 +1,259 @@
+# Roadmap: the C and C++ milestone
+
+This is a **checkpoint to reach**, not a wish list. It states one milestone,
+the dependency graph that leads to it, and the order the pieces are built in.
+Everything here is scoped to **C and C++**. Other frontends come after this
+milestone is met, not alongside it.
+
+The status column is a ledger. It moves one way, like the coverage baselines in
+[`benchmarks/`](../benchmarks): a row that goes from *built* back to *not built*
+needs a reason in the commit message.
+
+---
+
+## 1. The milestone
+
+> **Capability parity with Infer on C and C++.**
+>
+> Every defect class Infer reports on a C or C++ translation unit, QED reports
+> too — at comparable precision, with a stated soundness, on a corpus where
+> both have been run.
+
+Three words in that carry weight.
+
+**Capability**, not issue-for-issue. Infer's issue types are a taxonomy shaped
+by its own history; two of ours already merge distinctions it splits, and one
+of its splits (latent versus manifest) we should adopt wholesale. Parity means
+*a user gets told about the same bug*, however the finding is named.
+
+**On a corpus.** Not "the checker exists". A defect class counts as reached
+when it has findings baselines over `benchmarks/` and those baselines have been
+looked at by a person. Precision claims that were argued rather than measured
+are how this project has been wrong before.
+
+**Comparable precision.** A checker that finds the class and buries it in false
+positives has not reached the class. `maybe-divide-by-zero` is the standing
+example: it is complete for its class and switched off, because being right
+about the common case is what makes a checker runnable.
+
+### Why Infer as the yardstick
+
+It is the closest comparable system that exists: same lineage (abstract
+interpretation, procedure summaries, disjunctive execution), same target
+languages, and a checker set that is public and has been run on real C and C++
+at scale for a decade. Using it as the measure means the gap is *checkable*
+rather than a matter of taste.
+
+It is a yardstick, not a specification. Where Infer made a call we think is
+wrong, we should say so here and diverge on purpose.
+
+### The scope line
+
+Excluded because they need a frontend we have not written: Fragment Retains
+View, Litho Required Props, Inefficient keySet Iterator, Scope Leakage
+(Java/Kotlin); Self in Block, Parameter Not Null Checked, Static Constructor
+Stall (Objective-C); Lineage (Erlang).
+
+Excluded on merit: **Config Gating** and **Config Impact**. Both identify which
+feature flags gate which code. That is a deployment-telemetry question specific
+to how one company ships, not a defect class, and nothing in a C or C++ corpus
+would consume the answer.
+
+**Included even though Infer deprecated them**: Buffer Overrun (InferBO),
+Static Initialization Order Fiasco, Purity, Impurity, Loop Hoisting. Infer
+retired the first two because Pulse subsumed them and the last three because
+the analysis they fed was retired. Both are real reasons, and neither means the
+defect class went away. We build them, and if something of ours subsumes them
+later, we deprecate ours too — and say so here.
+
+---
+
+## 2. Where we stand
+
+Five checkers, seven issue types, all intraprocedural except one.
+
+| Issue type | Class | State |
+|---|---|---|
+| `dead-store` | dead store | built |
+| `missing-return` | control flow | built — also a compiler warning |
+| `divide-by-zero` | arithmetic | built |
+| `maybe-divide-by-zero` | arithmetic | built, **off by default** |
+| `uninitialized-read` | uninitialized | built — locals only |
+| `maybe-uninitialized-read` | uninitialized | built |
+| `null-dereference` | null deref | built — must-null, no heap |
+
+The engine underneath is not the gap. Weak topological ordering with widening
+and narrowing, disjunctive execution, typed content-hashed summaries with an
+incremental cache, SCC scheduling under `rayon`, source-anchored findings —
+that is Pulse-grade infrastructure and it is done. **What is missing is almost
+entirely domains built on top of it**, which is what the rest of this document
+schedules.
+
+Frontend coverage as of this writing: 229 / 255 procedures over the pinned
+corpora (89.8%), but C++ alone is 61.5% and every refusal there is
+`CXXConstructExpr` or `CXXBindTemporaryExpr` — object lifetime, which is wave 4.
+
+---
+
+## 3. The infrastructure, named
+
+Every checker below depends on one of these. Naming them first is what makes
+this a graph rather than a list.
+
+| | Piece | What it is | State |
+|---|---|---|---|
+| **H** | Abstract heap | addresses, edges `Field \| Index \| Deref`, per-address attributes (`Invalid(reason)`, `Allocated`, `Uninitialized`, `MustBeValid`), value history | not built — build order step 7 |
+| **M3** | Tier-3 models | intrinsics plus `models/libc.qed`: `malloc`, `free`, `fopen`, `fclose` as specifications | tiers 1–2 built; tier 3 blocked on **H** by [`MODELS.md`](MODELS.md) |
+| **MR** | MOD/REF summaries | what a call reads and what it writes | not built; prior art in [`READING_LIST.md`](READING_LIST.md) |
+| **P** | Preconditions | a summary recording what a *caller* must guarantee, so a maybe is reported at the caller that violates it | not built |
+| **S** | Symbolic values | intervals over symbols, so `[0, len-1]` is expressible | not built — build order step 8 |
+| **L** | C++ object lifetime | constructors, destructors, `new`/`delete`, temporaries, RAII, in the frontend | not built; wants **H** first |
+| **AP** | Access paths | `x.f[*].g` as a first-class abstraction of a location | not built |
+| **CC** | Concurrency model | must-held lock set, thread roles, ownership | not built |
+| **T** | Taint | sources, sinks and sanitizers as configuration, plus propagation | not built |
+| **K** | Cost domain | cost polynomials, loop-bound inference, purity | not built |
+| **GI** | Cross-TU global init | which globals a translation unit's initializers read and write | not built; artifacts and the summary store already fit it |
+
+---
+
+## 4. The waves
+
+Each wave is defined by the infrastructure it introduces. A checker sits in the
+earliest wave whose infrastructure it can be built on.
+
+### Wave 0 — nothing new required
+
+| Checker | Infer origin | Status |
+|---|---|---|
+| findings baselines over `benchmarks/` | — | not built |
+| `array-bounds`, constant-size arrays only | InferBO | skeleton in `qed-exercises` |
+| `constant-condition` | — | skeleton in `qed-exercises` |
+| `unused-parameter` | — | skeleton in `qed-exercises` |
+| `annotation-reachability` | Annotation Reachability | not built |
+
+The only wave whose constraint is writing time rather than design. Two notes on
+why these are first.
+
+**Findings baselines come before everything else in this wave.** Until they
+exist, every precision claim in this repository is an argument rather than a
+measurement — and the one time a precision change *was* measured, in the
+`IntervalSet` work, it moved nothing. That result is only interpretable because
+the measurement existed. Nothing further should be built on an unmeasured
+claim.
+
+**`annotation-reachability` is the cheapest real checker on the list.** `Tenv`
+carries annotations and the driver has the call graph; what is missing is a
+reachability summary and a way to name source/sink pairs. In C it answers
+questions like "does anything reachable from this interrupt handler allocate".
+
+### Wave 1 — the heap (**H**, **M3**)
+
+| Checker | Infer origin |
+|---|---|
+| `null-dereference`, rebuilt heap-aware | Pulse |
+| `uninitialized`, extended to fields and heap | Pulse |
+| `use-after-free` / `use-after-delete` | Pulse |
+| `memory-leak` | Pulse |
+| `resource-leak` (`FILE*`, descriptors) | Pulse |
+| `stack-address-escape` | Pulse |
+| `constant-address-dereference` | Pulse |
+
+The highest findings-per-unit-work on the whole roadmap, by a wide margin. Six
+new classes and two existing checkers rebuilt, from one domain.
+
+It also unblocks tier-3 models, which are already half-designed and waiting: a
+model cannot say "this allocates" until something can represent an allocation.
+`null_deref`'s own module documentation names this wave as its rebuild trigger.
+
+### Wave 2 — preconditions (**P**, **MR**)
+
+| Checker | Infer origin |
+|---|---|
+| latent → manifest promotion, across every checker | Pulse |
+| `topl` — typestate over user-supplied automata | Topl |
+
+The wave whose position is the most arguable, and the argument for it being
+this early is worth stating.
+
+Our `maybe-` buckets are a crude latent/manifest split. `100 / n` for an
+unconstrained `n` is reported *at the division*, which is why
+`maybe-divide-by-zero` ships off: intraprocedurally, most divisions by a
+parameter look unsafe. With preconditions the summary instead records
+**"requires `n != 0`"**, and the finding lands on the caller that passes zero.
+
+That is not a precision improvement in the value domain — no better domain
+fixes it — it is a change in *where the report goes*, and it is what makes a
+whole family of checkers shippable by default. Wave 1 will produce maybes of
+exactly this shape in volume, which is the argument for building the mechanism
+immediately after rather than eventually.
+
+### Wave 3 — symbolic values (**S**)
+
+| Checker | Infer origin |
+|---|---|
+| `buffer-overrun`, symbolic | InferBO *(deprecated upstream)* |
+| `integer-overflow` | InferBO *(deprecated upstream)* |
+| `divide-by-zero`, sharpened | — |
+
+Turns wave 0's constant-size `array-bounds` into the real check: `[0, len-1]`
+where `len` is a parameter. Also the prerequisite for loop-bound inference,
+which is why cost is four waves later rather than adjacent.
+
+### Wave 4 — C++ object lifetime (**L**, **GI**)
+
+| Checker | Infer origin |
+|---|---|
+| `use-after-lifetime` (RAII) | Pulse |
+| `vector-invalidation`, iterator invalidation | Pulse |
+| `unnecessary-copy`, `const-refable-param` | Pulse |
+| `readonly-shared-ptr-param` | Pulse |
+| `static-init-order-fiasco` | SIOF *(deprecated upstream)* |
+
+Frontend-heavy rather than domain-heavy, and the wave where C++ stops being a
+rounding error: the corpus lowers at 61.5% today and every refusal is a
+construct this wave adds.
+
+SIOF is the one item here that leans on **GI** rather than **L**, and it fits
+the existing architecture unusually well — a per-artifact summary of what each
+translation unit's initializers touch is exactly what the summary store is for.
+
+### Waves 5–7 — the independent bets
+
+These share no prerequisites with each other and can be ordered by appetite.
+
+| Wave | Introduces | Checkers | Size |
+|---|---|---|---|
+| 5 | **AP**, **CC** | `racerd` (data races), `starvation` (deadlock) | largest — two new abstractions, neither started |
+| 6 | **T** | Pulse-style taint | cheapest of the three, given **H** |
+| 7 | **K** | `cost` / complexity, `purity`, `impurity`, `loop-hoisting` | most speculative in value for C and C++ |
+
+Wave 7's last three exist only to serve cost — Infer built purity and impurity
+as inputs to its cost analysis and deprecated all of them together. If cost
+does not make the cut, they leave with it. That is different from InferBO and
+SIOF, which are real defect classes that were subsumed rather than abandoned.
+
+---
+
+## 5. The critical path
+
+`H → M3 → P → S → L` is essentially serial and covers five of the eight waves.
+Everything parallelizable is either small (wave 0) or optional relative to the
+milestone (waves 5–7).
+
+So the schedule is dominated by **how fast the heap domain lands**, and the
+second-order question is whether preconditions come before or after symbolic
+values. This document says before, on the argument in wave 2. If that turns out
+wrong, the place to record it is here.
+
+---
+
+## 6. Maintaining this document
+
+A wave is done when its checkers have findings baselines and someone has read
+them. When that happens, move the rows and say in the commit message what the
+baselines showed — including if the answer was "nothing changed", which has
+happened before and is information rather than failure.
+
+When something here is subsumed by a better idea of our own, deprecate it in
+place with the reason, the way Infer did to InferBO. A roadmap that only ever
+grows is one nobody is reading.
