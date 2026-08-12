@@ -104,7 +104,6 @@ this a graph rather than a list.
 |---|---|---|---|
 | **H** | Abstract heap | addresses, edges `Field \| Index \| Deref`, per-address attributes (`Invalid(reason)`, `Allocated`, `Uninitialized`, `MustBeValid`), value history | not built — build order step 7 |
 | **M3** | Tier-3 models | intrinsics plus `models/libc.qed`: `malloc`, `free`, `fopen`, `fclose` as specifications | tiers 1–2 built; tier 3 blocked on **H** by [`MODELS.md`](MODELS.md) |
-| **MR** | MOD/REF summaries | what a call reads and what it writes | not built; prior art in [`READING_LIST.md`](READING_LIST.md) |
 | **P** | Preconditions | a summary recording what a *caller* must guarantee, so a maybe is reported at the caller that violates it | not built |
 | **S** | Symbolic values | intervals over symbols, so `[0, len-1]` is expressible | not built — build order step 8 |
 | **L** | C++ object lifetime | constructors, destructors, `new`/`delete`, temporaries, RAII, in the frontend | not built; wants **H** first |
@@ -113,6 +112,40 @@ this a graph rather than a list.
 | **T** | Taint | sources, sinks and sanitizers as configuration, plus propagation | not built |
 | **K** | Cost domain | cost polynomials, loop-bound inference, purity | not built |
 | **GI** | Cross-TU global init | which globals a translation unit's initializers read and write | not built; artifacts and the summary store already fit it |
+
+### Folded in: MOD/REF (**MR**)
+
+MOD/REF — what a call may modify, what it may reference — was listed here as
+its own piece and is not one. **H** supersedes it from the start, and by
+construction rather than by accident.
+
+A heap summary is a pair of states. The addresses reachable in the
+precondition *are* REF; the addresses whose contents differ between pre and
+post *are* MOD. Computing a separate MOD/REF summary alongside would be
+computing a coarser answer from the same analysis and storing it twice, and the
+two could disagree — which is the failure mode where a checker trusts the wrong
+one.
+
+The same holds for the places MOD/REF would otherwise have been reached for:
+
+- **Preconditions (P)** do not need it. The precondition heap is the
+  precondition; that is what makes wave 2 a summary-shape change rather than a
+  new analysis.
+- **An unknown callee** — no body, no model — is answered by *reachability in
+  the heap graph* from the arguments, computed at the call site. There is
+  nothing to store.
+- **Purity and impurity (wave 7)** read the footprint out of the heap summary.
+  Infer builds its impurity checker on Pulse for exactly this reason.
+
+The one thing that could bring it back: a cheap fallback for procedures where
+the heap analysis gives up — recursion it declines to iterate, or a state that
+saturates. A degraded MOD/REF would be better than "assume everything". That is
+a real possibility and a speculative one, so it gets built if and when the
+fallback is needed, not scheduled now.
+
+The reading under *MOD/REF — what a call changes* in
+[`READING_LIST.md`](READING_LIST.md) stays worth reading. It is the background
+for heap footprints; it is just not a separate thing to build.
 
 ---
 
@@ -165,7 +198,7 @@ It also unblocks tier-3 models, which are already half-designed and waiting: a
 model cannot say "this allocates" until something can represent an allocation.
 `null_deref`'s own module documentation names this wave as its rebuild trigger.
 
-### Wave 2 — preconditions (**P**, **MR**)
+### Wave 2 — preconditions (**P**)
 
 | Checker | Infer origin |
 |---|---|
