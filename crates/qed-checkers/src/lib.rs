@@ -12,6 +12,7 @@
 //! `qed-summaries` exists means designing against nothing. The trait grows a
 //! `Summary` when the first interprocedural checker needs one.
 
+pub mod constant_condition;
 pub mod divide_by_zero;
 pub mod liveness;
 pub mod missing_return;
@@ -150,6 +151,7 @@ pub const REGISTRY: &[Registered] = &[
     Registered::of::<uninitialized::Uninitialized>(),
     Registered::of::<divide_by_zero::DivideByZero>(),
     Registered::of::<unused_parameter::UnusedParameter>(),
+    Registered::of::<constant_condition::ConstantCondition>(),
 ];
 
 /// Look one up by name.
