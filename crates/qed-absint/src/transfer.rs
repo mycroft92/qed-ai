@@ -69,3 +69,94 @@ pub trait TransferFunctions {
         state
     }
 }
+
+// --------------------------------------------------------------- Disjunctive
+
+use crate::combinators::Disjuncts;
+
+/// Run any analysis over a bounded set of alternatives instead of one merged
+/// state.
+///
+/// This is the whole adapter. Alternatives arise at **joins**, not from
+/// instructions — two incoming edges contribute two states rather than one
+/// merged one — so an instruction is simply executed in each, and the domain's
+/// `join` does the rest.
+///
+/// # What it buys, and what it does not
+///
+/// It preserves the *opportunity* to refute a path. Something else has to take
+/// it: the wrapped analysis must be able to reach `bottom` at a `prune`, which
+/// in practice means it tracks values.
+///
+/// ```text
+///   if (cond) { var = 5; }        two alternatives survive the join:
+///   ...                             one with cond ≠ 0 and var assigned
+///   if (cond) { read var; }         one with cond == 0 and var not
+/// ```
+///
+/// In the second alternative a scalar domain holds `cond == 0`, so the
+/// `prune cond` at the top of the then-branch refutes it and the read is never
+/// reached with `var` unassigned. Merged into one state, `cond` joins to ⊤ and
+/// the refutation is impossible — which is the false positive this exists to
+/// remove.
+///
+/// Wrapping an analysis that cannot contradict itself — a plain set of
+/// variables, say — buys nothing but cost.
+///
+/// # Cost
+///
+/// Linear in `MAX`: every alternative pays for every instruction of every
+/// iteration. `Effort` presets sensible bounds.
+pub struct Disjunctive<A, const MAX: usize> {
+    inner: A,
+}
+
+impl<A, const MAX: usize> Disjunctive<A, MAX> {
+    pub fn new(inner: A) -> Self {
+        Disjunctive { inner }
+    }
+
+    /// The wrapped analysis, for reporting rules that need to ask it questions.
+    pub fn inner(&self) -> &A {
+        &self.inner
+    }
+}
+
+impl<A: TransferFunctions, const MAX: usize> TransferFunctions for Disjunctive<A, MAX> {
+    type Domain = Disjuncts<A::Domain, MAX>;
+    type Cfg = A::Cfg;
+
+    const HANDLES_NODE_PARAMS: bool = A::HANDLES_NODE_PARAMS;
+
+    fn initial(&self, cfg: &Self::Cfg, entry: NodeId) -> Self::Domain {
+        Disjuncts::single(self.inner.initial(cfg, entry))
+    }
+
+    fn exec_instr(
+        &self,
+        pre: Self::Domain,
+        cfg: &Self::Cfg,
+        node: NodeId,
+        index: usize,
+        instr: &Instr,
+    ) -> Self::Domain {
+        // `map` drops alternatives that became bottom, so a `prune` refuting
+        // one alternative removes it and leaves the others alone. That is the
+        // entire mechanism.
+        pre.map(|state| self.inner.exec_instr(state.clone(), cfg, node, index, instr))
+    }
+
+    fn exec_terminator(&self, state: Self::Domain, cfg: &Self::Cfg, node: NodeId) -> Self::Domain {
+        state.map(|one| self.inner.exec_terminator(one.clone(), cfg, node))
+    }
+
+    fn exec_edge(
+        &self,
+        state: Self::Domain,
+        cfg: &Self::Cfg,
+        from: NodeId,
+        to: NodeId,
+    ) -> Self::Domain {
+        state.map(|one| self.inner.exec_edge(one.clone(), cfg, from, to))
+    }
+}

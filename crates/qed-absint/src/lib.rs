@@ -42,5 +42,5 @@ pub use combinators::{
 };
 pub use domain::{AbstractDomain, HasTop, LatticeValue, join_all};
 pub use fixpoint::{Config, InvariantMap, analyze, run};
-pub use transfer::TransferFunctions;
+pub use transfer::{Disjunctive, TransferFunctions};
 pub use wto::{Wto, WtoComponent};

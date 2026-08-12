@@ -415,6 +415,24 @@ value domain has to do the refuting. Wrapping a domain in `Disjuncts` and
 changing nothing else buys precision only where the wrapped domain can already
 contradict itself.
 
+`Disjunctive<A, MAX>` is the adapter that runs any existing analysis this way.
+Alternatives arise at **joins**, not from instructions, so an instruction is
+simply executed in each and the domain's `join` does the rest — which is why no
+new transfer trait was needed. A `prune` that refutes one alternative removes
+it and leaves the others alone; that is the entire mechanism.
+
+The measurable effect, from `tests/disjunctive.rs`:
+
+```c
+if (c) { x = 1; } else { x = 2; }
+use x;                              merged:       x = ⊤
+                                    disjunctive:  x ∈ {1, 2}
+```
+
+The flat domain has no element for "1 or 2", so one state has to say ⊤ — and
+every checker that asks *can this be zero here* (divide-by-zero, array bounds,
+null-deref) is asking a question ⊤ cannot answer.
+
 ### What happens at the bound
 
 The excess is **joined**, never dropped, and everything collapses rather than
