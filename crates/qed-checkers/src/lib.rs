@@ -17,6 +17,7 @@ pub mod liveness;
 pub mod missing_return;
 pub mod null_deref;
 pub mod uninitialized;
+pub mod unused_parameter;
 
 use qed_ir::Procdesc;
 use qed_report::{IssueLog, IssueType, Soundness};
@@ -148,6 +149,7 @@ pub const REGISTRY: &[Registered] = &[
     Registered::with_summary::<null_deref::NullDeref>(),
     Registered::of::<uninitialized::Uninitialized>(),
     Registered::of::<divide_by_zero::DivideByZero>(),
+    Registered::of::<unused_parameter::UnusedParameter>(),
 ];
 
 /// Look one up by name.
