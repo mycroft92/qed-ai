@@ -1,0 +1,219 @@
+//! Divide-by-zero tests, written directly in textual IR.
+
+use qed_checkers::Checker;
+use qed_checkers::divide_by_zero::DivideByZero;
+use qed_report::IssueLog;
+use qed_summaries::SummaryStore;
+
+fn findings(source: &str) -> Vec<(String, u32)> {
+    let module = qed_textual::parse_module(source).expect("test IR should parse");
+    let errors: Vec<String> = qed_ir::validate(&module)
+        .iter()
+        .filter(|d| d.severity == qed_ir::Severity::Error)
+        .map(ToString::to_string)
+        .collect();
+    assert!(errors.is_empty(), "ill-formed IR:\n  {}", errors.join("\n  "));
+
+    let summaries = SummaryStore::new();
+    let mut log = IssueLog::new();
+    for proc in &module.procedures {
+        if proc.attrs.is_defined {
+            DivideByZero.analyze(proc, &summaries, &mut log);
+        }
+    }
+    let mut out: Vec<(String, u32)> = log
+        .issues()
+        .iter()
+        .map(|i| (i.issue_type.id.to_string(), i.loc.line))
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_constant_zero_divisor_is_definite() {
+    assert_eq!(
+        findings(
+            r#"
+.language = c
+define f() : i32 !1:1 {
+  local &d : i32;
+
+  #entry [start]:
+    var_begin &d : i32 !2:7
+    store &d <- 0 : i32 !2:11
+    %n0 = load &d : i32 !3:14
+    ret 100 / %n0
+}
+"#
+        ),
+        vec![("divide-by-zero".to_string(), 3)]
+    );
+}
+
+#[test]
+fn an_unknown_divisor_is_a_maybe() {
+    // A formal the analysis cannot bound reads as ⊤, and ⊤ may be zero. This
+    // is the over-approximation that makes the two buckets worth having: it is
+    // a real possibility, not a demonstration.
+    assert_eq!(
+        findings(
+            r#"
+.language = c
+define f(&n : i32) : i32 !1:1 {
+  #entry [start]:
+    %n0 = load &n : i32 !2:14
+    ret 100 / %n0
+}
+"#
+        ),
+        vec![("maybe-divide-by-zero".to_string(), 2)]
+    );
+}
+
+#[test]
+fn a_divisor_assigned_differently_on_two_branches_is_not_reported() {
+    // The test this checker exists to pass, and the reason it runs under
+    // `Disjunctive`. Merged, `d` joins to ⊤ — the interval domain has no
+    // element for "1 or 2" that excludes zero without also being a range — and
+    // a merged analysis reports. Kept apart, each alternative knows what its
+    // own path stored.
+    assert!(
+        findings(
+            r#"
+.language = c
+define f(&c : i32) : i32 !1:1 {
+  local &d : i32;
+
+  #entry [start]:
+    var_begin &d : i32 !2:7
+    %n0 = load &c : i32 !3:7
+    jmp #then, #else
+
+  #then [prune]:
+    prune [if] %n0 !3:7
+    store &d <- 1 : i32 !3:16
+    jmp #join
+
+  #else [prune]:
+    prune [if] not %n0 !3:7
+    store &d <- 2 : i32 !4:16
+    jmp #join
+
+  #join [join]:
+    %n1 = load &d : i32 !6:14
+    ret 100 / %n1
+}
+"#
+        )
+        .is_empty(),
+        "neither branch stores zero, so nothing should be reported"
+    );
+}
+
+#[test]
+fn an_ordered_guard_is_understood() {
+    // `if (n > 0) { ... / n }`. An interval *can* represent this: the prune
+    // narrows `n` to [1, ∞), which excludes zero.
+    assert!(
+        findings(
+            r#"
+.language = c
+define f(&n : i32) : i32 !1:1 {
+  #entry [start]:
+    %n0 = load &n : i32 !2:7
+    jmp #safe, #zero
+
+  #safe [prune]:
+    prune [if] %n0 > 0 !2:7
+    ret 100 / %n0
+
+  #zero [prune]:
+    prune [if] not %n0 > 0 !2:7
+    ret 0
+}
+"#
+        )
+        .is_empty(),
+        "the guard rules zero out"
+    );
+}
+
+#[test]
+fn remainder_is_the_same_defect() {
+    // `a % 0` is undefined for the same reason as `a / 0`. Splitting them into
+    // two issue types would make a reader triage one bug twice.
+    assert_eq!(
+        findings(
+            r#"
+.language = c
+define f() : i32 !1:1 {
+  local &d : i32;
+
+  #entry [start]:
+    var_begin &d : i32 !2:7
+    store &d <- 0 : i32 !2:11
+    %n0 = load &d : i32 !3:14
+    ret 100 % %n0
+}
+"#
+        ),
+        vec![("divide-by-zero".to_string(), 3)]
+    );
+}
+
+#[test]
+fn a_nonzero_constant_divisor_is_silent() {
+    assert!(
+        findings(
+            r#"
+.language = c
+define f() : i32 !1:1 {
+  #entry [start]:
+    ret 100 / 4
+}
+"#
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+#[ignore = "intervals cannot represent `!= 0`; see the module docs"]
+fn a_disequality_guard_is_not_understood() {
+    // The limitation that keeps this checker off by default.
+    //
+    // `if (d != 0) { ... / d }` is *the* idiom for guarding a division, and an
+    // interval cannot express its consequence: ⊤ minus {0} is not an interval.
+    // So the prune refines nothing and the division still looks unsafe.
+    //
+    // Intervals handle `!= 0` only when zero sits at an endpoint — `[0, 10]`
+    // narrows to `[1, 10]` — which is why `an_ordered_guard_is_understood`
+    // passes and this does not.
+    //
+    // Fixing it needs a domain that can carry a disequality: intervals with a
+    // hole, a separate known-nonzero set, or the congruence information a
+    // relational domain would give. Not a patch to this checker.
+    assert!(
+        findings(
+            r#"
+.language = c
+define f(&n : i32) : i32 !1:1 {
+  #entry [start]:
+    %n0 = load &n : i32 !2:7
+    jmp #safe, #zero
+
+  #safe [prune]:
+    prune [if] %n0 != 0 !2:7
+    ret 100 / %n0
+
+  #zero [prune]:
+    prune [if] not %n0 != 0 !2:7
+    ret 0
+}
+"#
+        )
+        .is_empty(),
+        "the guard should rule zero out, and cannot with intervals alone"
+    );
+}
