@@ -1,8 +1,11 @@
 corpus:      logc
-findings:    1
+findings:    3
 by default:  1
 
 by issue type:
+     2  maybe-array-bounds (off by default)
      1  uninitialized-read
 
+  src/log.c:55:3               maybe-array-bounds       stdout_callback
+  src/log.c:74:3               maybe-array-bounds       file_callback
   src/log.c:118:24             uninitialized-read       log_add_callback

@@ -1,9 +1,10 @@
 corpus:      cjson
-findings:    55
+findings:    60
 by default:  55
 
 by issue type:
     54  dead-store
+     5  maybe-array-bounds (off by default)
      1  uninitialized-read
 
   cJSON.c:190:21               dead-store               cJSON_strdup
@@ -11,6 +12,9 @@ by issue type:
   cJSON.c:255:19               dead-store               cJSON_Delete
   cJSON.c:309:21               dead-store               parse_number
   cJSON.c:313:16               dead-store               parse_number
+  cJSON.c:341:17               maybe-array-bounds       parse_number
+  cJSON.c:345:17               maybe-array-bounds       parse_number
+  cJSON.c:353:5                maybe-array-bounds       parse_number
   cJSON.c:405:18               dead-store               cJSON_SetValuestring
   cJSON.c:449:32               dead-store               ensure
   cJSON.c:450:22               dead-store               ensure
@@ -18,6 +22,8 @@ by issue type:
   cJSON.c:555:37               dead-store               print_number
   cJSON.c:557:18               dead-store               print_number
   cJSON.c:558:16               dead-store               print_number
+  cJSON.c:607:13               maybe-array-bounds       print_number
+  cJSON.c:613:29               maybe-array-bounds       print_number
   cJSON.c:626:16               dead-store               parse_hex4
   cJSON.c:662:35               dead-store               utf16_literal_to_utf8
   cJSON.c:663:31               dead-store               utf16_literal_to_utf8
