@@ -286,8 +286,12 @@ impl ScalarValue for Interval {
             BinOp::Gt => Interval::make(increment(b_lo), Bound::PosInf),
             BinOp::Ge => Interval::make(b_lo, Bound::PosInf),
             BinOp::Eq => *bound,
-            // `!=` only removes a point, which an interval cannot represent
-            // unless the point is at one end. Not worth the special case yet.
+            // `!=` only removes a point, and a convex domain cannot represent
+            // the result unless the point is at one end. That is a limit of
+            // this representation rather than an omission: a checker that needs
+            // `x != 0` wants
+            // [`IntervalSet`](crate::domains::interval_set::IntervalSet),
+            // which is the same domain with holes allowed.
             _ => return *value,
         };
         value.meet(constraint)

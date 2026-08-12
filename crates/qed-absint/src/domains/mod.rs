@@ -5,5 +5,6 @@
 //! more than one checker will reuse.
 
 pub mod constants;
+pub mod interval_set;
 pub mod intervals;
 pub mod scalar;

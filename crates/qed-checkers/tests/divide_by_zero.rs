@@ -179,21 +179,16 @@ define f() : i32 !1:1 {
 }
 
 #[test]
-#[ignore = "intervals cannot represent `!= 0`; see the module docs"]
-fn a_disequality_guard_is_not_understood() {
-    // The limitation that keeps this checker off by default.
+fn a_disequality_guard_is_understood() {
+    // `if (d != 0) { ... / d }` is *the* idiom for guarding a division, and a
+    // single interval cannot express its consequence: ⊤ minus {0} is not an
+    // interval, so the prune refined nothing and the division still looked
+    // unsafe. This test was `#[ignore]`d for exactly that reason.
     //
-    // `if (d != 0) { ... / d }` is *the* idiom for guarding a division, and an
-    // interval cannot express its consequence: ⊤ minus {0} is not an interval.
-    // So the prune refines nothing and the division still looks unsafe.
-    //
-    // Intervals handle `!= 0` only when zero sits at an endpoint — `[0, 10]`
-    // narrows to `[1, 10]` — which is why `an_ordered_guard_is_understood`
-    // passes and this does not.
-    //
-    // Fixing it needs a domain that can carry a disequality: intervals with a
-    // hole, a separate known-nonzero set, or the congruence information a
-    // relational domain would give. Not a patch to this checker.
+    // The divisor domain is now a union of ranges, so the guard lands as
+    // [-∞,-1] ∪ [1,+∞] and zero is genuinely ruled out. The unbounded case is
+    // the one that matters: `!= 0` already worked when zero sat at an endpoint
+    // of a bounded range, which is why nothing else here changed.
     assert!(
         findings(
             r#"

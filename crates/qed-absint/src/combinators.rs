@@ -927,6 +927,12 @@ impl<D: fmt::Debug, const MAX: usize> fmt::Debug for Disjuncts<D, MAX> {
 ///
 /// The numbers are starting points to be replaced by measurement, not claims.
 /// `benchmarks/` is where that measurement belongs.
+///
+/// This bounds **paths**, and it is not the only disjunction budget: a value
+/// can also be a union of ranges, bounded by
+/// [`VALUE_BOUND`](crate::domains::interval_set::VALUE_BOUND). Keeping them
+/// separate is deliberate — see that module for why spending path alternatives
+/// on a disequality would make an existing checker worse.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Effort {
     /// Enough to separate the arms of a couple of nested conditionals, which

@@ -10,7 +10,11 @@
 //! broken `widen` from a hung fixpoint costs an afternoon; this costs a line.
 
 use proptest::prelude::*;
+use qed_absint::HasTop;
+use qed_absint::domains::interval_set::IntervalSet;
 use qed_absint::domains::intervals::{Bound, Interval};
+use qed_absint::domains::scalar::ScalarValue;
+use qed_ir::BinOp;
 use qed_absint::{
     AbstractDomain, BooleanAnd, BooleanOr, Disjuncts, FiniteSet, Flat, InvertedMap, InvertedSet,
     LatticeValue,
@@ -164,6 +168,20 @@ fn interval() -> impl Strategy<Value = Interval> {
     ]
 }
 
+/// Interval sets at a bound the strategy cannot reach.
+///
+/// Below its bound the domain is the disjunctive completion of intervals and a
+/// genuine lattice, which is what the law suite checks. What happens *at* the
+/// bound is pinned separately in `at_the_value_bound`, because one law stops
+/// holding there and it is worth saying which.
+fn interval_set() -> impl Strategy<Value = IntervalSet<16>> {
+    prop::collection::vec(interval(), 0..4).prop_map(|ranges| {
+        ranges.into_iter().fold(IntervalSet::bottom(), |acc, range| {
+            acc.join(&IntervalSet::single(range))
+        })
+    })
+}
+
 fn finite_set() -> impl Strategy<Value = FiniteSet<u8>> {
     prop::collection::vec(0u8..5, 0..4)
         .prop_map(|items| items.into_iter().fold(FiniteSet::empty(), |s, i| s.insert(i)))
@@ -216,6 +234,7 @@ fn disjuncts() -> impl Strategy<Value = Disjuncts<FiniteSet<u8>, 16>> {
 // Every lattice gets the ordering laws.
 check_lattice_laws!(flat_lattice, Flat<i128>, flat());
 check_lattice_laws!(interval_lattice, Interval, interval());
+check_lattice_laws!(interval_set_lattice, IntervalSet<16>, interval_set());
 check_lattice_laws!(finite_set_lattice, FiniteSet<u8>, finite_set());
 check_lattice_laws!(inverted_set_lattice, InvertedSet<u8>, inverted_set());
 check_lattice_laws!(map_lattice, MapDomain<u8, Flat<i128>>, map_domain());
@@ -232,6 +251,7 @@ check_lattice_laws!(disjuncts_lattice, Disjuncts<FiniteSet<u8>, 16>, disjuncts()
 // set are absent on purpose: they are `LatticeValue` and nothing more.
 check_domain_laws!(flat_domain, Flat<i128>, flat());
 check_domain_laws!(interval_domain, Interval, interval());
+check_domain_laws!(interval_set_domain, IntervalSet<16>, interval_set());
 check_domain_laws!(finite_set_domain, FiniteSet<u8>, finite_set());
 check_domain_laws!(map_domain_bottom, MapDomain<u8, Flat<i128>>, map_domain());
 check_domain_laws!(pair_domain, Pair<Flat<i128>, FiniteSet<u8>>, pair());
@@ -359,5 +379,168 @@ mod at_the_disjunct_bound {
         for side in [&left, &right] {
             assert!(a.leq(side) && b.leq(side) && c.leq(side));
         }
+    }
+}
+
+// --------------------------------------------------------- intervals with holes
+
+/// The operation the whole domain exists for, and the properties a checker
+/// relies on when it asks "can this be zero?".
+mod holes {
+    use super::*;
+
+    type Set = IntervalSet<4>;
+
+    #[test]
+    fn top_minus_zero_is_two_ranges() {
+        let nonzero = Set::top().without(0);
+        assert_eq!(nonzero.ranges().len(), 2, "{nonzero:?}");
+        assert!(!nonzero.may_be(0), "zero survived: {nonzero:?}");
+        assert!(nonzero.may_be(-1) && nonzero.may_be(1));
+        // And the hull is back to knowing nothing, which is what an interval
+        // alone would have had to say.
+        assert_eq!(nonzero.hull(), Interval::top());
+    }
+
+    #[test]
+    fn a_disequality_guard_removes_the_point() {
+        // What `prune %n != 0` does to an unconstrained value.
+        let refined = Set::assume(BinOp::Ne, &Set::top(), &Set::constant(0));
+        assert!(!refined.may_be(0), "{refined:?}");
+    }
+
+    #[test]
+    fn a_disequality_against_an_unknown_bound_refines_nothing() {
+        // `x != y` with `y` anywhere in [0,1] forbids no particular `x`.
+        let bound = Set::single(Interval::range(0, 1));
+        let refined = Set::assume(BinOp::Ne, &Set::top(), &bound);
+        assert_eq!(refined, Set::top());
+    }
+
+    #[test]
+    fn removing_the_last_value_is_bottom() {
+        // A refuted path, not a value that admits nothing but is still live.
+        let refined = Set::assume(BinOp::Ne, &Set::constant(7), &Set::constant(7));
+        assert!(refined.is_bottom(), "{refined:?}");
+    }
+
+    #[test]
+    fn a_hole_at_an_endpoint_stays_one_range() {
+        let refined = Set::assume(
+            BinOp::Ne,
+            &Set::single(Interval::range(0, 10)),
+            &Set::constant(0),
+        );
+        assert_eq!(refined, Set::single(Interval::range(1, 10)));
+    }
+
+    #[test]
+    fn an_ordered_guard_drops_ranges_wholly_outside_it() {
+        // The precision a convex domain cannot have: `x > 5` applied to
+        // {[0,1], [9,10]} deletes the first range rather than shrinking a hull.
+        let value = Set::single(Interval::range(0, 1)).join(&Set::single(Interval::range(9, 10)));
+        let refined = Set::assume(BinOp::Gt, &value, &Set::constant(5));
+        assert_eq!(refined, Set::single(Interval::range(9, 10)));
+    }
+
+    #[test]
+    fn adjacent_ranges_coalesce() {
+        // Canonical form, which is what makes equality mean set equality: two
+        // ranges with no integer between them are one range.
+        let joined = Set::single(Interval::range(0, 3)).join(&Set::single(Interval::range(4, 7)));
+        assert_eq!(joined, Set::single(Interval::range(0, 7)));
+    }
+
+    #[test]
+    fn comparing_a_holed_value_against_zero_is_decided() {
+        // The point of carrying the hole: the comparison the checker asks about
+        // now has an answer, where the hull would have said "could be either".
+        let nonzero = Set::top().without(0);
+        assert_eq!(
+            Set::binop(BinOp::Ne, &nonzero, &Set::constant(0)),
+            Set::constant(1)
+        );
+        assert_eq!(
+            Set::binop(BinOp::Eq, &nonzero, &Set::constant(0)),
+            Set::constant(0)
+        );
+    }
+}
+
+/// Widening has to terminate here too, and there are two ways to ascend: the
+/// ranges grow, and there can be more of them.
+#[test]
+fn interval_set_widening_terminates_when_ranges_multiply() {
+    // An adversarial chain: every step adds a new isolated point *and* extends
+    // the counter, so both kinds of growth happen at once.
+    let mut state = IntervalSet::<4>::constant(0);
+    for step in 1..100i128 {
+        let next = state
+            .join(&IntervalSet::single(Interval::range(0, step)))
+            .join(&IntervalSet::constant(step * 10));
+        let widened = IntervalSet::widen(&state, &next, step as u32);
+        if widened == state {
+            return;
+        }
+        state = widened;
+    }
+    panic!("interval-set widening did not stabilize in 100 steps: {state:?}");
+}
+
+/// What the *value* bound costs, stated rather than assumed.
+///
+/// The posture is the one `Disjuncts` takes — merge, never drop — so the law
+/// the engine rests on survives and only precision degrades. The difference is
+/// *what* gets merged: closing the smallest gap keeps a hole that matters when
+/// a value has picked up several, where collapsing everything to the hull would
+/// throw away exactly the disequality the domain exists to carry.
+mod at_the_value_bound {
+    use super::*;
+
+    fn of(points: &[i128]) -> IntervalSet<2> {
+        points.iter().fold(IntervalSet::bottom(), |acc, point| {
+            acc.join(&IntervalSet::constant(*point))
+        })
+    }
+
+    #[test]
+    fn the_upper_bound_law_survives_the_bound() {
+        let a = of(&[0, 10]);
+        let b = of(&[20, 30]);
+        let joined = a.join(&b);
+        assert!(a.leq(&joined), "{a:?} not below {joined:?}");
+        assert!(b.leq(&joined), "{b:?} not below {joined:?}");
+        assert_eq!(joined.ranges().len(), 2, "held at the bound: {joined:?}");
+    }
+
+    #[test]
+    fn commutativity_survives_the_bound() {
+        // It holds because the merge rule reads only the sorted list: which gap
+        // is smallest cannot depend on which side arrived first.
+        let a = of(&[0, 10]);
+        let b = of(&[20, 30]);
+        assert_eq!(a.join(&b), b.join(&a));
+    }
+
+    #[test]
+    fn the_closest_ranges_merge_first() {
+        // {0, 1000, 1001} at a bound of two keeps the far point apart and
+        // merges the pair that were nearly one range already.
+        let saturated = of(&[0, 1000, 1001]);
+        assert_eq!(
+            saturated,
+            IntervalSet::<2>::constant(0).join(&IntervalSet::single(Interval::range(1000, 1001)))
+        );
+    }
+
+    #[test]
+    fn a_hole_survives_saturation() {
+        // The reason this overflow rule is not "collapse to the hull": a value
+        // that is known nonzero stays known nonzero after it saturates.
+        let nonzero: IntervalSet<2> = IntervalSet::top().without(0);
+        let more = nonzero
+            .join(&IntervalSet::constant(5))
+            .join(&IntervalSet::constant(-5));
+        assert!(!more.may_be(0), "the hole was merged away: {more:?}");
     }
 }

@@ -40,11 +40,33 @@
 //! findings worth acting on come first without severity having to encode
 //! confidence.
 //!
+//! # Why the value domain has holes in it
+//!
+//! The divisor domain is [`Intervals`] — a union of disjoint ranges — rather
+//! than a single interval, and that is not a refinement either. `if (d != 0)`
+//! is *the* way C guards a division, and `⊤ ∖ {0}` is not an interval, so a
+//! convex domain refines nothing at the guard and the division that follows
+//! still looks unsafe:
+//!
+//! ```c
+//! if (d != 0) { return 100 / d; }   // understood; was reported before
+//! ```
+//!
+//! With holes the guard lands as `[-∞,-1] ∪ [1,+∞]`, and the division asks a
+//! question the value can answer. Ordered guards worked either way —
+//! `if (d > 0)` narrows to `[1, +∞)`, which is convex — as did `!= 0` when
+//! zero sat at an endpoint. It was the unbounded case, the common one, that
+//! failed.
+//!
+//! Note that this is a *value* budget, separate from the path budget below.
+//! Splitting the path at every disequality would have spent the alternatives
+//! this checker needs for its other precision on a fact about one variable.
+//!
 //! # Soundness
 //!
 //! Neither verdict is `Sound`, for two reasons worth stating.
 //!
-//! Intervals **over**-approximate, so a divisor the analysis cannot bound
+//! The domain **over**-approximates, so a divisor the analysis cannot bound
 //! reads as ⊤ and "may be zero" — that direction produces false positives, and
 //! it is why the `maybe` bucket exists rather than being merged into the
 //! definite one.
@@ -53,29 +75,25 @@
 //! branching than [`Effort`] allows degrades to the merged analysis and its
 //! precision. A finding that was decided after saturation says so.
 //!
-//! # The limitation that keeps `maybe` off by default
+//! # Why `maybe` is still off by default
 //!
-//! **Intervals cannot represent `!= 0`.** `⊤ ∖ {0}` is not an interval, so
-//! this — the standard way to guard a division — refines nothing:
+//! The reason has changed and shrunk. It is no longer that guarded code is
+//! misread — it is that **unguarded code on an unconstrained value reports**,
+//! and intraprocedurally that is most divisions by a parameter:
 //!
 //! ```c
-//! if (d != 0) { return 100 / d; }   // still reported
+//! int f(int n) { return 100 / n; }   // ⊤ may be zero, so: reported
 //! ```
 //!
-//! An ordered guard works, because the result is still an interval:
-//! `if (d > 0)` narrows `d` to `[1, ∞)`. And `!= 0` works when zero sits at an
-//! endpoint: `[0, 10]` narrows to `[1, 10]`. It is the unbounded case — which
-//! is the common one — that fails.
-//!
-//! So [`MAYBE_DIVIDE_BY_ZERO`] ships `default_on: false`. Fixing it needs a
-//! domain that can carry a disequality — intervals with a hole, a separate
-//! known-nonzero set, or a relational domain — not a patch here.
-//! [`DIVIDE_BY_ZERO`], which requires the divisor to be *definitely* zero, is
-//! unaffected and stays on.
+//! Whether that is noise or a finding worth having depends on how often real
+//! callers already guarantee it, which is a question about corpora rather than
+//! about representation — so it waits on findings baselines over `benchmarks/`
+//! rather than on another domain. [`DIVIDE_BY_ZERO`], which requires the
+//! divisor to be *definitely* zero, is unaffected and stays on.
 
 use qed_absint::cfg::{Forward, ProcCfg};
 use qed_absint::combinators::{Disjuncts, Effort, Lifted, Pair};
-use qed_absint::domains::intervals::Interval;
+use qed_absint::domains::interval_set::Intervals;
 use qed_absint::domains::scalar::{ScalarAnalysis, ScalarEnv};
 use qed_absint::transfer::Disjunctive;
 use qed_absint::domains::scalar::{LoadLinks, ScalarValue};
@@ -103,11 +121,11 @@ pub const MAYBE_DIVIDE_BY_ZERO: IssueType = IssueType {
     severity: Severity::P1,
     category: "correctness",
     summary: "the divisor here can be zero",
-    // Off by default until the value domain can represent a disequality. See
-    // the module docs: `if (d != 0)` is *the* idiom for guarding a division,
-    // and an interval cannot express its consequence, so this bucket fires on
-    // most correctly-guarded code. A checker that is wrong about the common
-    // case is worse than one nobody has to run.
+    // Off by default until it has been measured on real corpora. Guarded code
+    // is understood now that the value domain carries disequalities, but an
+    // unconstrained divisor still reads as "may be zero" — see the module docs
+    // — and how much of that is noise is a question findings baselines answer,
+    // not one this comment should guess at.
     default_on: false,
 };
 
@@ -116,8 +134,8 @@ pub const MAYBE_DIVIDE_BY_ZERO: IssueType = IssueType {
 /// otherwise produce come from.
 const BOUND: usize = Effort::LOW;
 
-type Analysis<'a> = Disjunctive<ScalarAnalysis<Forward<'a>, Interval>, BOUND>;
-type State = Disjuncts<Lifted<Pair<ScalarEnv<Interval>, LoadLinks>>, BOUND>;
+type Analysis<'a> = Disjunctive<ScalarAnalysis<Forward<'a>, Intervals>, BOUND>;
+type State = Disjuncts<Lifted<Pair<ScalarEnv<Intervals>, LoadLinks>>, BOUND>;
 
 #[derive(Default)]
 pub struct DivideByZero;

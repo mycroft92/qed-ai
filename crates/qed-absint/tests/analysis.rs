@@ -319,3 +319,45 @@ fn nested_loops_nest_in_the_wto() {
         "the inner head should record the outer head as enclosing it"
     );
 }
+
+// ------------------------------------------------------- values with a hole
+
+/// A disequality guard has to reach the *variable*, not just the temporary the
+/// condition mentions.
+///
+/// This is the load link doing its job over a domain that can finally record
+/// what the guard says. `d != 0` refines `%n0`, and the link from `%n0` back to
+/// `&d` carries the hole to the variable — which is what a checker that looks
+/// at a later use of `d` will read.
+#[test]
+fn a_disequality_guard_reaches_the_variable_it_loaded() {
+    use qed_absint::domains::interval_set::{IntervalSetAnalysis, Intervals};
+    use qed_absint::domains::scalar::ScalarValue;
+
+    let proc = procedure(
+        "define f(&d : i32) : i32 {\n\
+         \x20 #entry [start]:\n\
+         \x20   %n0 = load &d : i32\n\
+         \x20   jmp #safe, #zero\n\
+         \x20 #safe [prune]:\n\
+         \x20   prune [if] %n0 != 0\n\
+         \x20   ret 1\n\
+         \x20 #zero [prune]:\n\
+         \x20   prune [if] not %n0 != 0\n\
+         \x20   ret 0\n}\n",
+    );
+    let cfg = Forward::new(&proc);
+    let analysis = IntervalSetAnalysis::<Forward>::new(&proc);
+    let invariants = analyze(&analysis, &cfg);
+
+    let d = Place::Var(Pvar::new("d", PvarKind::Formal));
+    let guarded: Intervals = read(invariants.post(node_id(&proc, "safe")).unwrap(), d)
+        .expect("the guarded branch is reachable");
+    assert!(!guarded.may_be(0), "zero survived the guard: {guarded:?}");
+    assert!(guarded.may_be(-1) && guarded.may_be(1), "{guarded:?}");
+
+    // And the other side is the single value the guard failing implies.
+    let zero: Intervals = read(invariants.post(node_id(&proc, "zero")).unwrap(), d)
+        .expect("the zero branch is reachable");
+    assert_eq!(zero.as_constant(), Some(0), "{zero:?}");
+}

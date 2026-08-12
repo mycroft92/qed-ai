@@ -192,6 +192,47 @@ if (x == 2) { ... }       // this branch cannot run
 Refuting a path is not merely an optimization — a checker that reports on
 unreachable code is producing false positives.
 
+### What a prune cannot say, and the second kind of disjunction
+
+A prune can only refine as far as the domain can *represent*. Intervals are
+convex, and the consequence of the commonest guard in C is not:
+
+```c
+if (d != 0) { return 100 / d; }
+```
+
+`⊤ ∖ {0}` is not an interval, so the refinement is the identity and the
+division still looks unsafe. Ordered guards are fine — `d > 0` gives `[1, +∞)`,
+still convex — and so is `!= 0` when zero sits at an endpoint of a bounded
+range. It is the unbounded case, which is the common one, that a convex domain
+cannot express.
+
+There are two places to put the disjunction that fixes it, and they are not
+interchangeable:
+
+| | Where it lives | What bounds it |
+|---|---|---|
+| **path** | `Disjuncts<D, MAX>`, several states per program point | `Effort` |
+| **value** | `IntervalSet<MAX>`, several ranges per value | `VALUE_BOUND` |
+
+The path is the wrong place for `d != 0`. Forking into `d < 0` and `d > 0`
+spends an alternative — the resource that keeps correlated branches apart — on
+a fact about one variable, and a procedure with a few guards would exhaust the
+budget and silently collapse back to a merged analysis. The value is the right
+place: a value carries at most `MAX` ranges however many paths reach it, and a
+path costs the same whether its values have holes or not.
+
+So `assume` returning several *states* was rejected in favour of returning one
+value that is internally a union. It also keeps the `ScalarValue` signature
+unchanged — a hint that this is where the disjunction belongs.
+
+Both bounds merge rather than drop when they are reached — that is what keeps
+the upper-bound law, and with it the engine's soundness argument. They merge
+*differently*: `Disjuncts` collapses everything to one state, while an
+`IntervalSet` closes its smallest gap, because collapsing to the hull would
+throw away the disequality the domain exists to carry in exactly the programs
+that saturate.
+
 ### The link a non-relational domain needs
 
 Here is a limitation that turns up immediately and is worth understanding,
