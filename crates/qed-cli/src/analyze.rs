@@ -467,6 +467,27 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
         eprintln!("qed: analyzed {analyzed_total} procedure(s) in full (no cache)");
     }
 
+    // Issue types their own checker says are not ready to run unasked. Applied
+    // only when the run did not name its checkers: asking for a checker by name
+    // is asking for everything it reports, and a bucket that could not be seen
+    // any other way would be dead configuration rather than a default.
+    if options.only.is_none() {
+        for (issue_type, count) in log.hide_off_by_default() {
+            let owner = REGISTRY
+                .iter()
+                .find(|checker| checker.issue_types.iter().any(|ty| ty.id == issue_type))
+                .map(|checker| checker.name);
+            info!(issue_type, count, "hidden: off by default");
+            match owner {
+                Some(owner) => eprintln!(
+                    "qed: {count} `{issue_type}` finding(s) hidden — off by default.\n     \
+                     Run with `--checkers {owner}` to see them."
+                ),
+                None => eprintln!("qed: {count} `{issue_type}` finding(s) hidden — off by default."),
+            }
+        }
+    }
+
     log.anchor_by(|issue| source_of.get(&issue.procedure.to_string()).copied());
 
     // What the run could *not* look at. Reported for the same reason

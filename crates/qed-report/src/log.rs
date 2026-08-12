@@ -48,6 +48,39 @@ impl IssueLog {
         dropped
     }
 
+    /// Drop findings whose issue type is not on by default, and say which and
+    /// how many.
+    ///
+    /// `IssueType::default_on` is a claim a checker makes about *its own*
+    /// output: this bucket is not ready to be run without asking for it.
+    /// Selecting checkers cannot express that, because a checker's issue types
+    /// are not all equally ready — `divide-by-zero` reports a definite verdict
+    /// that belongs in every run and a maybe that does not, and dropping the
+    /// whole checker to silence the second loses the first.
+    ///
+    /// Returns `(issue type, count)` per type hidden, in report order. The
+    /// caller is expected to say so, for the same reason
+    /// [`require_confidence`](Self::require_confidence) does: a filter that
+    /// silently shrinks a report is a way of not knowing things.
+    pub fn hide_off_by_default(&mut self) -> Vec<(&'static str, usize)> {
+        let mut hidden: Vec<(&'static str, usize)> = Vec::new();
+        self.issues.retain(|issue| {
+            if issue.issue_type.default_on {
+                return true;
+            }
+            match hidden.iter_mut().find(|(id, _)| *id == issue.issue_type.id) {
+                Some((_, count)) => *count += 1,
+                None => hidden.push((issue.issue_type.id, 1)),
+            }
+            false
+        });
+        if !hidden.is_empty() {
+            self.seen = self.issues.iter().map(|issue| issue.dedup_key()).collect();
+        }
+        hidden.sort_by_key(|(id, _)| *id);
+        hidden
+    }
+
     /// Say which artifact these findings were found in.
     ///
     /// Set after an artifact's analysis rather than at report time, because
@@ -361,6 +394,75 @@ mod confidence_tests {
         log.report(issue("certain", Soundness::Sound));
         log.report(issue("guessy", Soundness::Heuristic));
         assert_eq!(log.require_confidence(Soundness::Sound), 1);
+        assert_eq!(log.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod default_on_tests {
+    use super::*;
+    use crate::issue::{IssueType, Severity, Soundness};
+    use qed_ir::{Loc, Procname, Symbol};
+
+    const ON: IssueType = IssueType {
+        id: "definite",
+        severity: Severity::P1,
+        category: "correctness",
+        summary: "on by default",
+        default_on: true,
+    };
+
+    const OFF: IssueType = IssueType {
+        id: "maybe",
+        severity: Severity::P1,
+        category: "correctness",
+        summary: "off by default",
+        default_on: false,
+    };
+
+    fn issue(issue_type: IssueType, message: &str) -> Issue {
+        Issue::new(
+            "c",
+            issue_type,
+            Procname::simple(Symbol::from("f")),
+            Loc::UNKNOWN,
+            message,
+            Soundness::Heuristic,
+        )
+    }
+
+    #[test]
+    fn an_off_by_default_type_is_hidden_and_counted() {
+        // The bug this exists for: `default_on: false` used to be read only by
+        // `checkers list`, so a bucket a checker declared unready reported on
+        // every run anyway.
+        let mut log = IssueLog::new();
+        log.report(issue(ON, "definite"));
+        log.report(issue(OFF, "maybe one"));
+        log.report(issue(OFF, "maybe two"));
+
+        assert_eq!(log.hide_off_by_default(), vec![("maybe", 2)]);
+        assert_eq!(log.len(), 1);
+        assert_eq!(log.issues()[0].message, "definite");
+    }
+
+    #[test]
+    fn hiding_nothing_says_nothing() {
+        let mut log = IssueLog::new();
+        log.report(issue(ON, "definite"));
+        assert!(log.hide_off_by_default().is_empty());
+        assert_eq!(log.len(), 1);
+    }
+
+    #[test]
+    fn a_hidden_finding_stops_shadowing_a_later_duplicate() {
+        // The dedup set has to be rebuilt, or a hidden finding keeps suppressing
+        // an identical one reported afterwards — and that one would be invisible
+        // *and* uncounted, which is worse than either alone.
+        let mut log = IssueLog::new();
+        log.report(issue(OFF, "same"));
+        assert_eq!(log.hide_off_by_default(), vec![("maybe", 1)]);
+        assert!(log.report(issue(ON, "same")));
         assert_eq!(log.len(), 1);
     }
 }

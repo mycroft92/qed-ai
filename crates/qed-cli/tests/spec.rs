@@ -437,3 +437,74 @@ fn internal_linkage_is_qualified_by_translation_unit() {
         "each unit's `clamp` should be a distinct procedure: {names:#?}"
     );
 }
+
+// -- issue types a checker declares unready ---------------------------------
+
+/// Write a procedure that divides by an unconstrained parameter, which is
+/// `maybe-divide-by-zero` and nothing else.
+fn maybe_divisor(dir: &Path) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join("maybe.qed");
+    std::fs::write(
+        &path,
+        ".language = c\n\
+         define f(&n : i32) : i32 !1:1 {\n\
+         \x20 #entry [start]:\n\
+         \x20   %n0 = load &n : i32 !2:7\n\
+         \x20   ret 100 / %n0\n\
+         }\n",
+    )
+    .unwrap();
+    path
+}
+
+#[test]
+fn an_off_by_default_issue_type_is_hidden_but_counted() {
+    // `default_on: false` was read only by `checkers list` for a while, so a
+    // bucket its own checker called unready reported on every run. The claim
+    // is enforced now — and enforced *loudly*, because a filter nobody is told
+    // about is how a report becomes a thing people stop trusting.
+    let dir = std::env::temp_dir().join("qed-default-on");
+    let path = maybe_divisor(&dir);
+
+    let (text, _) = run(&["analyze", path.to_str().unwrap()]);
+    assert!(
+        !text.contains("2:7: P1"),
+        "the off-by-default finding should not be in the report:\n{text}"
+    );
+    assert!(
+        text.contains("maybe-divide-by-zero") && text.contains("hidden"),
+        "hiding it must say so, and name it:\n{text}"
+    );
+    assert!(
+        text.contains("--checkers divide-by-zero"),
+        "and say how to see it:\n{text}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn naming_the_checker_asks_for_everything_it_reports() {
+    // Otherwise `default_on: false` would mean "unreachable" rather than "not
+    // by default", and there would be no way to run the bucket at all.
+    let dir = std::env::temp_dir().join("qed-default-on-explicit");
+    let path = maybe_divisor(&dir);
+
+    let (text, _) = run(&[
+        "analyze",
+        "--checkers",
+        "divide-by-zero",
+        path.to_str().unwrap(),
+    ]);
+    assert!(
+        text.contains("maybe-divide-by-zero") && text.contains("the divisor here can be zero"),
+        "asking for the checker should report its off-by-default type:\n{text}"
+    );
+    assert!(
+        !text.contains("hidden"),
+        "and nothing should have been hidden:\n{text}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
