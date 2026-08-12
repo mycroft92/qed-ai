@@ -70,7 +70,7 @@ later, we deprecate ours too — and say so here.
 
 ## 2. Where we stand
 
-Five checkers, seven issue types, all intraprocedural except one.
+Eight checkers, eleven issue types, all intraprocedural except one.
 
 | Issue type | Class | State |
 |---|---|---|
@@ -81,6 +81,10 @@ Five checkers, seven issue types, all intraprocedural except one.
 | `uninitialized-read` | uninitialized | built — locals only |
 | `maybe-uninitialized-read` | uninitialized | built |
 | `null-dereference` | null deref | built — must-null, no heap |
+| `unused-parameter` | maintainability | built, **off by default** |
+| `constant-condition` | correctness | built |
+| `array-bounds` | bounds | built — static lengths only |
+| `maybe-array-bounds` | bounds | built, **off by default** |
 
 The engine underneath is not the gap. Weak topological ordering with widening
 and narrowing, disjunctive execution, typed content-hashed summaries with an
@@ -158,26 +162,56 @@ earliest wave whose infrastructure it can be built on.
 
 | Checker | Infer origin | Status |
 |---|---|---|
-| findings baselines over `benchmarks/` | — | not built |
-| `array-bounds`, constant-size arrays only | InferBO | skeleton in `qed-exercises` |
-| `constant-condition` | — | skeleton in `qed-exercises` |
-| `unused-parameter` | — | skeleton in `qed-exercises` |
-| `annotation-reachability` | Annotation Reachability | not built |
+| findings baselines over `benchmarks/` | — | **built** |
+| `array-bounds`, constant-size arrays only | InferBO | **built** |
+| `constant-condition` | — | **built** |
+| `unused-parameter` | — | **built** |
+| SARIF output *(build-order step 5)* | — | **built** |
 
-The only wave whose constraint is writing time rather than design. Two notes on
-why these are first.
+The only wave whose constraint was writing time rather than design.
 
-**Findings baselines come before everything else in this wave.** Until they
-exist, every precision claim in this repository is an argument rather than a
+**Findings baselines came before everything else in it.** Until they existed,
+every precision claim in this repository was an argument rather than a
 measurement — and the one time a precision change *was* measured, in the
 `IntervalSet` work, it moved nothing. That result is only interpretable because
-the measurement existed. Nothing further should be built on an unmeasured
-claim.
+the measurement existed.
 
-**`annotation-reachability` is the cheapest real checker on the list.** `Tenv`
-carries annotations and the driver has the call graph; what is missing is a
-reachability summary and a way to name source/sink pairs. In C it answers
-questions like "does anything reachable from this interrupt handler allocate".
+Building them paid for itself immediately, in a way worth recording: the `sds`
+corpus had **never been analyzed**. `qed analyze` refused the unit, the harness
+piped the error away, and 47 lowered procedures at 95.9% coverage looked
+exactly like a corpus with no findings. Coverage could not see it, because
+lowering had succeeded and the failure was one layer later. See
+`clang-plugin/bug_summaries/001`.
+
+**`annotation-reachability` was in this wave and does not belong here.** The
+claim was that `Tenv` carries annotations and the driver has the call graph, so
+only a reachability summary was missing. Two things are missing:
+
+- **The Clang plugin emits no annotations at all.** The textual IR parses them
+  and `ProcAttributes` carries them, but nothing in the frontend reads
+  `__attribute__((annotate("…")))`, so no procedure lowered from C has one.
+  The checker would be unrunnable on every corpus here.
+- **Checker-specific options are a design, not a mechanism.** Source/sink pairs
+  have to be named by the user, and `docs/CLI.md` §4 sketches the registry-built
+  option surface that would let a checker declare them. None of it exists.
+
+So it needs one small frontend change and one piece of CLI infrastructure —
+neither large, neither nothing. It is deferred to its own wave rather than
+being written against hand-authored IR it could never see in practice. The
+correction is left here rather than quietly edited away, because being wrong
+about what a checker rests on is the failure this document exists to make
+visible.
+
+### Wave 0.5 — annotation reachability
+
+| Checker | Infer origin | Needs |
+|---|---|---|
+| `annotation-reachability` | Annotation Reachability | frontend annotations, checker options, a reachability summary |
+
+Small, and independent of everything below it. It answers "does anything
+reachable from this interrupt handler allocate", which is a question C
+codebases genuinely ask — but only once a user can name the pair and the
+frontend can see the attribute.
 
 ### Wave 1 — the heap (**H**, **M3**)
 
