@@ -32,6 +32,22 @@ impl IssueLog {
         self.coverage = coverage;
     }
 
+    /// Keep only findings the analysis is at least this confident about.
+    ///
+    /// Returns how many were dropped, and the caller is expected to say so.
+    /// A filter that silently shrinks a report is a way of not knowing things;
+    /// one that says "42 lower-confidence findings hidden" is a way of
+    /// choosing not to look right now.
+    pub fn require_confidence(&mut self, floor: crate::Soundness) -> usize {
+        let before = self.issues.len();
+        self.issues.retain(|issue| issue.soundness <= floor);
+        let dropped = before - self.issues.len();
+        if dropped > 0 {
+            self.seen = self.issues.iter().map(|issue| issue.dedup_key()).collect();
+        }
+        dropped
+    }
+
     /// Say which artifact these findings were found in.
     ///
     /// Set after an artifact's analysis rather than at report time, because
@@ -62,6 +78,11 @@ impl IssueLog {
             a.issue_type
                 .severity
                 .cmp(&b.issue_type.severity)
+                // Then by confidence. Severity says how bad if real, soundness
+                // says how sure — and a P1 list whose first entries are the
+                // ones the analyzer can actually stand behind is the whole
+                // point of keeping the two axes apart.
+                .then_with(|| a.soundness.cmp(&b.soundness))
                 .then_with(|| {
                     a.loc
                         .file
@@ -293,5 +314,53 @@ mod coverage_tests {
             modelled: 0,
         };
         assert!(loud.is_noteworthy());
+    }
+}
+
+#[cfg(test)]
+mod confidence_tests {
+    use super::*;
+    use crate::issue::{IssueType, Severity, Soundness};
+    use qed_ir::{Loc, Procname, Symbol};
+
+    const TYPE: IssueType = IssueType {
+        id: "example",
+        severity: Severity::P1,
+        category: "correctness",
+        summary: "example",
+        default_on: true,
+    };
+
+    fn issue(message: &str, soundness: Soundness) -> Issue {
+        Issue::new(
+            "c",
+            TYPE,
+            Procname::simple(Symbol::from("f")),
+            Loc::UNKNOWN,
+            message,
+            soundness,
+        )
+    }
+
+    #[test]
+    fn equal_severity_sorts_by_confidence() {
+        // The reason severity does not need to encode confidence: a P1 list
+        // whose first entries are the ones the analyzer can stand behind is
+        // reachable by sorting, without giving up the ability to say
+        // "low-confidence report of something catastrophic".
+        let mut log = IssueLog::new();
+        log.report(issue("guessy", Soundness::Heuristic));
+        log.report(issue("certain", Soundness::Sound));
+        let order: Vec<&str> = log.issues().iter().map(|i| i.message.as_str()).collect();
+        assert_eq!(order, vec!["certain", "guessy"]);
+    }
+
+    #[test]
+    fn filtering_by_confidence_reports_what_it_hid() {
+        let mut log = IssueLog::new();
+        log.report(issue("certain", Soundness::Sound));
+        log.report(issue("guessy", Soundness::Heuristic));
+        assert_eq!(log.require_confidence(Soundness::Sound), 1);
+        assert_eq!(log.len(), 1);
     }
 }

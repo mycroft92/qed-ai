@@ -391,3 +391,75 @@ behaviours everything else rests on.
 - P. Cousot and R. Cousot, *Comparing the Galois Connection and
   Widening/Narrowing Approaches to Abstract Interpretation*, PLILP 1992 — why
   widening is a technique rather than a hack.
+
+---
+
+## Disjunctive states
+
+`Disjuncts<D, MAX>` keeps a bounded set of alternatives instead of merging at
+every join. Merging is what invents paths the program cannot take, and that is
+the dominant source of false positives:
+
+```c
+if (cond) { var = 5; }
+...
+if (cond) { x = var + 5; }   // no execution reads an unassigned var
+```
+
+One state per program point cannot record that the two `cond`s are the same
+value. Two states can — and in the disjunct that took the `else`, a scalar
+domain knows `cond == 0`, so the second `prune` refutes it outright.
+
+**Disjuncts alone prove nothing.** They preserve the *opportunity* to refute; a
+value domain has to do the refuting. Wrapping a domain in `Disjuncts` and
+changing nothing else buys precision only where the wrapped domain can already
+contradict itself.
+
+### What happens at the bound
+
+The excess is **joined**, never dropped, and everything collapses rather than
+just the overflow. Two consequences, and the difference between them is the
+whole design:
+
+| Law | At the bound |
+|---|---|
+| `a ⊑ a ⊔ b` | **holds** — the result over-approximates every input |
+| commutative, idempotent | **hold** — the collapse rule is canonical |
+| associative | **fails** |
+
+Associativity fails because `(a ⊔ b) ⊔ c` can reach the bound where
+`a ⊔ (b ⊔ c)` does not. That is inherent to bounding — Infer's disjunctive
+domain has the same property — and it costs *precision determinism*, not
+soundness: the answer can depend on the order joins happen in, and the WTO
+fixes that order so a run is still reproducible.
+
+Keeping `MAX - 1` states and merging only the excess would be more precise and
+would make the result depend on which states arrived first, breaking
+commutativity as well. Collapsing everything costs precision exactly where the
+analysis has already conceded, and buys a `join` that means one thing.
+
+`tests/laws.rs` tests both regimes: the full law suite below the bound, where
+`Disjuncts` is a genuine lattice, and an explicit `at_the_disjunct_bound`
+module for what changes at it.
+
+### Why there is no drop policy
+
+Under-approximation — discarding alternatives to report only what can be
+demonstrated, as Infer's Pulse does — is **not implemented as a domain**, and
+deliberately.
+
+Dropping breaks `a ⊑ a ⊔ b`. That is the upper-bound law, which is *soundness*
+rather than precision, and the engine's correctness argument rests on it. A
+type that violates it cannot honestly implement `AbstractDomain`, and
+exempting it from `tests/laws.rs` would turn a checked guarantee into a comment.
+
+Under-approximate exploration is a different **execution strategy**, not a
+different lattice, and belongs at a layer that can say so.
+
+### Effort
+
+`Effort` presets the bound: `Low` = 10, `High` = 100, `Exhaustive` = 1000.
+Cost is roughly linear in it — every alternative pays for every instruction of
+every iteration — so it is the main dial between a checker that runs on every
+push and one that runs nightly. The numbers are starting points for
+measurement, not claims; `benchmarks/` is where that measurement belongs.

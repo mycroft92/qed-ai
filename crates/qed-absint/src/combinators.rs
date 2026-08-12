@@ -694,3 +694,280 @@ impl<K: Eq + Hash + Clone + fmt::Debug, V: fmt::Debug> fmt::Debug for InvertedMa
         )
     }
 }
+
+// ----------------------------------------------------------------- Disjuncts
+
+/// A bounded set of alternative states, kept apart instead of merged.
+///
+/// # Why not joining is the point
+///
+/// Merging at a control-flow join is what creates most false positives, and it
+/// does so by inventing paths the program cannot take:
+///
+/// ```c
+/// if (cond) { var = 5; }
+/// ...
+/// if (cond) { x = var + 5; }   // no execution reads an unassigned var
+/// ```
+///
+/// One state per program point cannot record that the two `cond`s are the same
+/// value, so the merged state admits *¬cond then cond* and the checker
+/// reports. Keeping the two states apart records it for free: in the disjunct
+/// that took the `else`, a scalar domain knows `cond == 0`, and the second
+/// `prune` refutes that disjunct outright.
+///
+/// This is Astrée's trace partitioning and Infer Pulse's disjuncts, and it is
+/// the mechanism every mature analyzer uses for the same reason.
+///
+/// **Disjuncts alone prove nothing.** They only keep the *opportunity* to
+/// refute; something has to do the refuting, which means running a scalar
+/// domain alongside so `prune` can reach ⊥. Wrapping a domain in `Disjuncts`
+/// and changing nothing else buys precision only where the wrapped domain can
+/// already contradict itself.
+///
+/// # The bound, and what happens at it
+///
+/// `MAX` caps the number of alternatives; past it, the excess is **joined**.
+/// That keeps every lattice law intact — the result is still an upper bound of
+/// its inputs — so this is the *sound*, over-approximating posture, and
+/// precision degrades gracefully into the single-state behaviour it replaces.
+///
+/// The other posture, *dropping* the excess, is deliberately not implemented
+/// here. Dropping breaks `a ⊑ a ⊔ b`, so the result would not be a lattice at
+/// all, and the engine's termination and soundness both rest on that law.
+/// Under-approximate exploration is a different execution strategy rather than
+/// a different domain, and belongs at a layer where it can say so.
+///
+/// # Representation
+///
+/// The states are kept as an **antichain**: no disjunct is `⊑` another, since
+/// a subsumed alternative admits nothing new and only costs iterations. That
+/// keeps the set small without a bound being reached in the common case.
+#[derive(Clone)]
+pub struct Disjuncts<D, const MAX: usize> {
+    /// Never contains a bottom element, and never two comparable ones.
+    states: Vec<D>,
+}
+
+/// Equality is over the *set*, not the vector.
+///
+/// Derived `PartialEq` would compare element by element in order, so `{A, B}`
+/// and `{B, A}` would differ — and `join` builds its result by extending one
+/// side with the other, so commutativity would fail for no reason but
+/// bookkeeping. For a normalized antichain, mutual `⊑` is exactly set equality.
+impl<D: AbstractDomain, const MAX: usize> PartialEq for Disjuncts<D, MAX> {
+    fn eq(&self, other: &Self) -> bool {
+        let covered = |a: &[D], b: &[D]| a.iter().all(|x| b.iter().any(|y| x.leq(y)));
+        covered(&self.states, &other.states) && covered(&other.states, &self.states)
+    }
+}
+
+impl<D: AbstractDomain, const MAX: usize> Eq for Disjuncts<D, MAX> {}
+
+impl<D: AbstractDomain, const MAX: usize> Disjuncts<D, MAX> {
+    /// Exactly one alternative.
+    pub fn single(state: D) -> Self {
+        if state.is_bottom() {
+            return Disjuncts { states: Vec::new() };
+        }
+        Disjuncts {
+            states: vec![state],
+        }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &D> {
+        self.states.iter()
+    }
+
+    /// How many alternatives are being tracked.
+    pub fn len(&self) -> usize {
+        self.states.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.states.is_empty()
+    }
+
+    /// Whether the bound has been reached, so alternatives are being merged.
+    ///
+    /// Worth reporting on a finding: past the bound this is an ordinary
+    /// single-state analysis again, and a reader deserves to know which they
+    /// are looking at.
+    pub fn saturated(&self) -> bool {
+        self.states.len() >= MAX
+    }
+
+    /// Apply a transfer function to every alternative independently.
+    ///
+    /// This is how disjunctive execution works with the *existing* transfer
+    /// trait: alternatives arise at joins rather than from instructions, so an
+    /// instruction is simply run in each.
+    pub fn map(&self, f: impl Fn(&D) -> D) -> Self {
+        Disjuncts::normalize(self.states.iter().map(f).collect())
+    }
+
+    /// Drop bottoms and subsumed alternatives, then enforce the bound.
+    fn normalize(mut states: Vec<D>) -> Self {
+        states.retain(|state| !state.is_bottom());
+
+        // Keep an antichain. Quadratic in the number of disjuncts, which is
+        // bounded by `MAX` and small — a hash-based shortcut would cost more
+        // than it saves at these sizes.
+        let mut kept: Vec<D> = Vec::with_capacity(states.len());
+        for state in states {
+            if kept.iter().any(|other| state.leq(other)) {
+                continue; // says nothing new
+            }
+            kept.retain(|other| !other.leq(&state));
+            kept.push(state);
+        }
+
+        // Past the bound, merge rather than discard: joining keeps the result
+        // an upper bound of every input, which is what makes this a lattice at
+        // all; discarding would not.
+        //
+        // Everything collapses, not just the excess. Keeping `MAX - 1` and
+        // merging the rest would be more precise and would depend on *which*
+        // states arrived first, so `a ⊔ b` and `b ⊔ a` could differ in more
+        // than order. A canonical rule costs precision exactly at the bound —
+        // where the analysis has already conceded — and buys a `join` that
+        // means one thing.
+        if kept.len() > MAX {
+            if let Some(merged) = kept.into_iter().reduce(|a, b| a.join(&b)) {
+                return Disjuncts {
+                    states: vec![merged],
+                };
+            }
+            return Disjuncts { states: Vec::new() };
+        }
+        Disjuncts { states: kept }
+    }
+}
+
+impl<D: AbstractDomain, const MAX: usize> AbstractDomain for Disjuncts<D, MAX> {
+    /// No alternatives at all: control does not reach here.
+    fn bottom() -> Self {
+        Disjuncts { states: Vec::new() }
+    }
+
+    fn is_bottom(&self) -> bool {
+        self.states.is_empty()
+    }
+}
+
+impl<D: AbstractDomain, const MAX: usize> LatticeValue for Disjuncts<D, MAX> {
+    /// Every alternative here is admitted by some alternative there.
+    fn leq(&self, rhs: &Self) -> bool {
+        self.states
+            .iter()
+            .all(|state| rhs.states.iter().any(|other| state.leq(other)))
+    }
+
+    /// Union, then normalize. The union is what keeps the alternatives apart;
+    /// the bound is what stops them multiplying.
+    fn join(&self, rhs: &Self) -> Self {
+        let mut states = self.states.clone();
+        states.extend(rhs.states.iter().cloned());
+        Disjuncts::normalize(states)
+    }
+
+    /// Widening has to terminate, and a set of alternatives can grow in two
+    /// ways: the alternatives themselves can ascend, and there can be more of
+    /// them. Both need stopping.
+    ///
+    /// The count is bounded by `MAX`, so it can only increase finitely often.
+    /// While it is still increasing, widening the *elements* would be
+    /// comparing alternatives that do not correspond, so this collapses to a
+    /// single state and widens that — giving up disjunction at that point
+    /// rather than risking a chain that never stabilizes. Once the count has
+    /// settled, alternatives are widened pairwise and termination follows from
+    /// `D`'s own widening.
+    fn widen(prev: &Self, next: &Self, num_iters: u32) -> Self {
+        if prev.states.len() != next.states.len() {
+            let collapse = |d: &Self| d.states.iter().cloned().reduce(|a, b| a.join(&b));
+            return match (collapse(prev), collapse(next)) {
+                (Some(a), Some(b)) => Disjuncts::single(D::widen(&a, &b, num_iters)),
+                (None, Some(b)) => Disjuncts::single(b),
+                (Some(a), None) => Disjuncts::single(a),
+                (None, None) => Disjuncts::bottom(),
+            };
+        }
+        Disjuncts::normalize(
+            prev.states
+                .iter()
+                .zip(&next.states)
+                .map(|(a, b)| D::widen(a, b, num_iters))
+                .collect(),
+        )
+    }
+}
+
+impl<D: fmt::Debug, const MAX: usize> fmt::Debug for Disjuncts<D, MAX> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.states.is_empty() {
+            return f.write_str("⊥");
+        }
+        f.write_str("{")?;
+        for (index, state) in self.states.iter().enumerate() {
+            if index > 0 {
+                f.write_str(" ∨ ")?;
+            }
+            write!(f, "{state:?}")?;
+        }
+        f.write_str("}")
+    }
+}
+
+/// How hard to work: the disjunct bound, as a preset.
+///
+/// The cost of disjunctive analysis is roughly linear in the bound — every
+/// alternative pays for every instruction of every iteration — so this is the
+/// main dial between a checker that runs in CI on every push and one that runs
+/// nightly.
+///
+/// The numbers are starting points to be replaced by measurement, not claims.
+/// `benchmarks/` is where that measurement belongs.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Effort {
+    /// Enough to separate the arms of a couple of nested conditionals, which
+    /// is where most correlated-condition false positives come from.
+    #[default]
+    Low,
+    /// Deeper branch structure, at a cost most CI budgets still tolerate.
+    High,
+    /// For a nightly run, or for one procedure under `--explain`.
+    Exhaustive,
+}
+
+impl Effort {
+    pub const LOW: usize = 10;
+    pub const HIGH: usize = 100;
+    pub const EXHAUSTIVE: usize = 1000;
+
+    pub fn bound(self) -> usize {
+        match self {
+            Effort::Low => Self::LOW,
+            Effort::High => Self::HIGH,
+            Effort::Exhaustive => Self::EXHAUSTIVE,
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Effort> {
+        match text {
+            "low" => Some(Effort::Low),
+            "high" => Some(Effort::High),
+            "exhaustive" => Some(Effort::Exhaustive),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Effort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Effort::Low => "low",
+            Effort::High => "high",
+            Effort::Exhaustive => "exhaustive",
+        })
+    }
+}

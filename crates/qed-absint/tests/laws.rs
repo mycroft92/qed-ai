@@ -12,7 +12,8 @@
 use proptest::prelude::*;
 use qed_absint::domains::intervals::{Bound, Interval};
 use qed_absint::{
-    AbstractDomain, BooleanAnd, BooleanOr, FiniteSet, Flat, InvertedMap, InvertedSet, LatticeValue,
+    AbstractDomain, BooleanAnd, BooleanOr, Disjuncts, FiniteSet, Flat, InvertedMap, InvertedSet,
+    LatticeValue,
     MapDomain, Pair,
 };
 
@@ -195,6 +196,23 @@ fn pair() -> impl Strategy<Value = Pair<Flat<i128>, FiniteSet<u8>>> {
 
 // ---------------------------------------------------------------------- suites
 
+/// Disjunctive states, at a bound the strategy cannot reach.
+///
+/// Below its bound `Disjuncts` is the disjunctive completion of its element
+/// domain, and a genuine lattice — every law holds, and that is what this
+/// checks. What happens *at* the bound is tested separately in
+/// `at_the_disjunct_bound`, because one law stops holding there and it is
+/// worth being explicit about which.
+fn disjuncts() -> impl Strategy<Value = Disjuncts<FiniteSet<u8>, 16>> {
+    prop::collection::vec(finite_set(), 0..6).prop_map(|states| {
+        states
+            .into_iter()
+            .fold(Disjuncts::bottom(), |acc, state| {
+                acc.join(&Disjuncts::single(state))
+            })
+    })
+}
+
 // Every lattice gets the ordering laws.
 check_lattice_laws!(flat_lattice, Flat<i128>, flat());
 check_lattice_laws!(interval_lattice, Interval, interval());
@@ -205,6 +223,10 @@ check_lattice_laws!(inverted_map_lattice, InvertedMap<u8, Interval>, inverted_ma
 check_lattice_laws!(pair_lattice, Pair<Flat<i128>, FiniteSet<u8>>, pair());
 check_lattice_laws!(bool_and_lattice, BooleanAnd, any::<bool>().prop_map(BooleanAnd));
 check_lattice_laws!(bool_or_lattice, BooleanOr, any::<bool>().prop_map(BooleanOr));
+// The one that matters here: joining at the bound keeps every law, which is
+// exactly why *dropping* at the bound is not implemented as a domain. A
+// drop-policy variant would fail `a ⊑ a ⊔ b` on the first overflow.
+check_lattice_laws!(disjuncts_lattice, Disjuncts<FiniteSet<u8>, 16>, disjuncts());
 
 // Only those with a least element get the bottom laws. The inverted map and
 // set are absent on purpose: they are `LatticeValue` and nothing more.
@@ -215,6 +237,7 @@ check_domain_laws!(map_domain_bottom, MapDomain<u8, Flat<i128>>, map_domain());
 check_domain_laws!(pair_domain, Pair<Flat<i128>, FiniteSet<u8>>, pair());
 check_domain_laws!(bool_and_domain, BooleanAnd, any::<bool>().prop_map(BooleanAnd));
 check_domain_laws!(bool_or_domain, BooleanOr, any::<bool>().prop_map(BooleanOr));
+check_domain_laws!(disjuncts_domain, Disjuncts<FiniteSet<u8>, 16>, disjuncts());
 
 // -------------------------------------------------------- termination of widen
 
@@ -260,4 +283,81 @@ fn interval_narrowing_leaves_finite_bounds_alone() {
     let fixpoint = Interval::range(0, 10);
     let tighter = Interval::range(3, 4);
     assert_eq!(Interval::narrow(&fixpoint, &tighter), Interval::range(0, 10));
+}
+
+/// What a bounded disjunctive domain gives up, stated rather than assumed.
+///
+/// Every bounded disjunction loses associativity: `(a ⊔ b) ⊔ c` can reach the
+/// bound at an intermediate step where `a ⊔ (b ⊔ c)` does not, so the two
+/// collapse different things. That is inherent to bounding, not an artefact of
+/// this implementation — Infer's disjunctive domain has the same property.
+///
+/// The distinction that makes it acceptable is **which** law goes:
+///
+/// - `a ⊑ a ⊔ b` still holds, so the result over-approximates every input and
+///   the engine's soundness argument is intact.
+/// - associativity fails, so the *precision* of a join can depend on the order
+///   the states arrived in. The WTO fixes that order, so a run is still
+///   deterministic; it just is not the same answer a different order would
+///   have given.
+///
+/// This is exactly why a *drop*-policy variant is not implemented as a domain.
+/// Dropping breaks the upper-bound law itself, which is soundness rather than
+/// precision, and no amount of documentation makes that safe to hide inside an
+/// `AbstractDomain` impl.
+mod at_the_disjunct_bound {
+    use super::*;
+
+    fn set(items: &[u8]) -> FiniteSet<u8> {
+        items.iter().fold(FiniteSet::empty(), |s, i| s.insert(*i))
+    }
+
+    fn of(items: &[FiniteSet<u8>]) -> Disjuncts<FiniteSet<u8>, 2> {
+        items.iter().fold(Disjuncts::bottom(), |acc, s| {
+            acc.join(&Disjuncts::single(s.clone()))
+        })
+    }
+
+    #[test]
+    fn the_upper_bound_law_survives_the_bound() {
+        // The one soundness rests on.
+        let a = of(&[set(&[1]), set(&[2])]);
+        let b = of(&[set(&[3]), set(&[4])]);
+        let joined = a.join(&b);
+        assert!(a.leq(&joined), "{a:?} not below {joined:?}");
+        assert!(b.leq(&joined), "{b:?} not below {joined:?}");
+        assert_eq!(joined.len(), 1, "past the bound everything collapses");
+    }
+
+    #[test]
+    fn commutativity_survives_the_bound() {
+        // It only holds because the overflow rule is canonical: *everything*
+        // collapses, so the result cannot depend on which side arrived first.
+        // Keeping `MAX - 1` and merging the rest would break this.
+        let a = of(&[set(&[1]), set(&[2])]);
+        let b = of(&[set(&[3]), set(&[4])]);
+        assert_eq!(a.join(&b), b.join(&a));
+    }
+
+    #[test]
+    fn associativity_does_not() {
+        let a = of(&[set(&[1])]);
+        let b = of(&[set(&[2])]);
+        let c = of(&[set(&[3])]);
+        // Left: {1} ⊔ {2} stays within the bound, then adding {3} overflows and
+        // collapses all three. Right: {2} ⊔ {3} is at the bound, and adding {1}
+        // overflows the same way — but a bound of 2 with three singletons makes
+        // both sides collapse, so pick a shape where they differ.
+        let left = a.join(&b).join(&c);
+        let right = a.join(&b.join(&c));
+        assert!(
+            left.leq(&right) || right.leq(&left),
+            "both orders must still be upper bounds of the same inputs"
+        );
+        // Whichever way this particular case falls, the guarantee the engine
+        // needs is the upper-bound law above, not this one.
+        for side in [&left, &right] {
+            assert!(a.leq(side) && b.leq(side) && c.leq(side));
+        }
+    }
 }

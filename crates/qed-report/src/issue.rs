@@ -44,7 +44,15 @@ impl fmt::Display for Severity {
 /// This is carried into every finding rather than documented per checker,
 /// because the reader deciding whether to act on one report should not have to
 /// go and look up the checker that produced it.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+/// Ordered **most confident first**, matching `Severity`, so a report can sort
+/// by `(severity, soundness)` and put the findings worth reading first without
+/// either axis having to encode the other.
+///
+/// Severity says *how bad if real*; this says *how sure*. Collapsing them —
+/// demoting a heuristic finding to P2 — would lose the ability to say
+/// "low-confidence report of something catastrophic", and standards assign
+/// severity by rule rather than by an analyzer's certainty.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Soundness {
     /// Rests on a sound over-approximation: if the checker is silent, the
