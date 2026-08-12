@@ -1,0 +1,3 @@
+corpus:      inih
+findings:    0
+by default:  0

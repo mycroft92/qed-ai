@@ -1,0 +1,16 @@
+.language = c
+.source = "globals.c"
+
+global @tag : *i8 !13:20
+
+global @counter : i32 !17:5
+
+global @retries : i32 !22:5
+
+define bump() : i32 !25:5 {
+  #entry [start]:
+    %n0 = load @counter : i32 !26:13
+    store @counter <- %n0 + 1 : i32 !26:3
+    %n1 = load @counter : i32 !27:10
+    ret %n1
+}

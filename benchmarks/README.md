@@ -79,6 +79,33 @@ One caveat: the `cxx_stdlib` baseline depends on the libc++ shipped with the
 local toolchain, so its type and procedure counts can differ between machines.
 Treat a diff there as a question, not a regression.
 
+### Findings baselines
+
+`baselines/*.findings.txt` are the second ratchet, written by
+`run.sh --analyze` and requiring `jq`. Coverage says what the analyzer could
+*see*; these say what it *concluded*.
+
+They exist because a precision claim nobody measured is an argument. The
+interval-set work — a value domain that can represent `x != 0`, so that
+`if (d != 0)` stops being reported — changed **no finding on any corpus here**.
+That is worth knowing, and it was only knowable because the measurement
+existed. Read a diff here the same way: a change is a claim about real code,
+and the commit message should say which way.
+
+Every checker runs, named explicitly, **including issue types that are off by
+default**. Those are precisely the ones worth watching: the evidence for
+turning one on is how it behaves on real code, and `by default:` in each file
+separates the two counts. A new checker joins the baselines the day it is
+registered, because the list is read from the binary.
+
+Two things are normalized out, and neither can be left in a checked-in file:
+
+- **Absolute paths.** Findings carry them, which is right for a report read on
+  the machine that produced it and wrong for a baseline.
+- **Translation-unit tags.** An internal-linkage procedure is named
+  `fac@tinyexpr_c_a0a06d6c`, where the suffix hashes the file's *absolute*
+  path — so it differs per checkout. The baseline records `fac`.
+
 ---
 
 ## What the numbers say today

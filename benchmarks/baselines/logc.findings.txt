@@ -1,0 +1,8 @@
+corpus:      logc
+findings:    1
+by default:  1
+
+by issue type:
+     1  uninitialized-read
+
+  src/log.c:118:24             uninitialized-read       log_add_callback

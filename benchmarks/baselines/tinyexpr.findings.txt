@@ -1,0 +1,11 @@
+corpus:      tinyexpr
+findings:    4
+by default:  0
+
+by issue type:
+     4  maybe-divide-by-zero (off by default)
+
+  tinyexpr.c:141:13            maybe-divide-by-zero     fac
+  tinyexpr.c:154:13            maybe-divide-by-zero     ncr
+  tinyexpr.c:203:16            maybe-divide-by-zero     find_builtin
+  tinyexpr.c:240:54            maybe-divide-by-zero     divide

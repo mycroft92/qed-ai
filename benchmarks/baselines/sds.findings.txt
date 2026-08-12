@@ -1,0 +1,8 @@
+corpus:      sds
+findings:    1
+by default:  1
+
+by issue type:
+     1  maybe-uninitialized-read
+
+  sds.c:570:27                 maybe-uninitialized-read sdscatvprintf

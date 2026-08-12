@@ -1,0 +1,63 @@
+corpus:      cjson
+findings:    55
+by default:  55
+
+by issue type:
+    54  dead-store
+     1  uninitialized-read
+
+  cJSON.c:190:21               dead-store               cJSON_strdup
+  cJSON.c:191:27               dead-store               cJSON_strdup
+  cJSON.c:255:19               dead-store               cJSON_Delete
+  cJSON.c:309:21               dead-store               parse_number
+  cJSON.c:313:16               dead-store               parse_number
+  cJSON.c:405:18               dead-store               cJSON_SetValuestring
+  cJSON.c:449:32               dead-store               ensure
+  cJSON.c:450:22               dead-store               ensure
+  cJSON.c:535:43               dead-store               update_offset
+  cJSON.c:555:37               dead-store               print_number
+  cJSON.c:557:18               dead-store               print_number
+  cJSON.c:558:16               dead-store               print_number
+  cJSON.c:626:16               dead-store               parse_hex4
+  cJSON.c:662:35               dead-store               utf16_literal_to_utf8
+  cJSON.c:663:31               dead-store               utf16_literal_to_utf8
+  cJSON.c:665:33               dead-store               utf16_literal_to_utf8
+  cJSON.c:666:35               dead-store               utf16_literal_to_utf8
+  cJSON.c:667:37               dead-store               utf16_literal_to_utf8
+  cJSON.c:689:36               dead-store               utf16_literal_to_utf8
+  cJSON.c:796:36               dead-store               parse_string
+  cJSON.c:899:9                dead-store               parse_string
+  cJSON.c:913:42               dead-store               print_string_ptr
+  cJSON.c:914:29               dead-store               print_string_ptr
+  cJSON.c:915:37               dead-store               print_string_ptr
+  cJSON.c:916:28               dead-store               print_string_ptr
+  cJSON.c:1177:24              uninitialized-read       cJSON_ParseWithLengthOpts
+  cJSON.c:1257:9               dead-store               print
+  cJSON.c:1382:29              dead-store               print_value
+  cJSON.c:1423:33              dead-store               print_value
+  cJSON.c:1554:37              dead-store               print_array
+  cJSON.c:1555:21              dead-store               print_array
+  cJSON.c:1734:37              dead-store               print_object
+  cJSON.c:1735:21              dead-store               print_object
+  cJSON.c:1755:10              dead-store               print_object
+  cJSON.c:1792:14              dead-store               print_object
+  cJSON.c:1848:20              dead-store               cJSON_GetArraySize
+  cJSON.c:1871:28              dead-store               get_array_item
+  cJSON.c:1900:30              dead-store               get_object_item
+  cJSON.c:1955:24              dead-store               create_reference
+  cJSON.c:1976:20              dead-store               add_item_to_array
+  cJSON.c:2031:21              dead-store               add_item_to_object
+  cJSON.c:2032:20              dead-store               add_item_to_object
+  cJSON.c:2283:29              dead-store               cJSON_InsertItemInArray
+  cJSON.c:2570:16              dead-store               cJSON_CreateIntArray
+  cJSON.c:2573:16              dead-store               cJSON_CreateIntArray
+  cJSON.c:2610:16              dead-store               cJSON_CreateFloatArray
+  cJSON.c:2613:16              dead-store               cJSON_CreateFloatArray
+  cJSON.c:2650:16              dead-store               cJSON_CreateDoubleArray
+  cJSON.c:2653:16              dead-store               cJSON_CreateDoubleArray
+  cJSON.c:2690:16              dead-store               cJSON_CreateStringArray
+  cJSON.c:2693:16              dead-store               cJSON_CreateStringArray
+  cJSON.c:2732:20              dead-store               cJSON_Duplicate
+  cJSON.c:3093:32              dead-store               cJSON_Compare
+  cJSON.c:3094:32              dead-store               cJSON_Compare
+  cJSON.c:3142:5               dead-store               cJSON_free

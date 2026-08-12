@@ -78,3 +78,34 @@ fn unsupported_constructs_become_bodiless_declarations() {
         "declared: {declared:?}"
     );
 }
+
+/// One entry per object, however many times the unit declares it.
+///
+/// The golden for `globals.c` shows this, but a golden can be re-blessed
+/// without anyone noticing what changed. This asserts the invariant, and it is
+/// the invariant that matters: a repeated `global @x` is ill-formed IR, so the
+/// whole unit fails to parse and every procedure in it becomes invisible while
+/// the run still exits 0. That is how the `sds` benchmark corpus went
+/// unanalyzed. See `clang-plugin/bug_summaries/`.
+#[test]
+fn a_global_declared_twice_is_emitted_once() {
+    if common::unavailable() {
+        return;
+    }
+    let fixture = common::repo_root().join("clang-plugin/tests/globals.c");
+    let module = common::lower(&fixture);
+
+    let mut names: Vec<String> = module
+        .globals
+        .iter()
+        .map(|global| global.pvar.name.to_string())
+        .collect();
+    names.sort();
+    let mut unique = names.clone();
+    unique.dedup();
+    assert_eq!(
+        names, unique,
+        "a global declared more than once must still be emitted once: {names:?}"
+    );
+    assert_eq!(names, vec!["counter", "retries", "tag"]);
+}

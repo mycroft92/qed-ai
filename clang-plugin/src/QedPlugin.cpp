@@ -215,6 +215,14 @@ private:
   void emitGlobal(VarDecl *VD) {
     if (!VD->hasGlobalStorage())
       return;
+    // One entry per object, not per declaration. A global declared in a header
+    // and defined in the unit that includes it is two `VarDecl`s for one
+    // object, and both are children of the translation unit — so emitting per
+    // declaration writes `global @x` twice, which is ill-formed IR and costs
+    // the *whole unit*, not one global. The canonical declaration is the
+    // identity of the object; the first one seen is the one written.
+    if (!EmittedGlobals.insert(VD->getCanonicalDecl()).second)
+      return;
     std::string Ty = Types.lower(VD->getType());
     if (Ty.empty()) {
       llvm::errs() << "qed: skipping global `" << VD->getName()
@@ -346,6 +354,10 @@ private:
   /// Records already written out, so a type reached by several routes — a
   /// field, a base, a formal — is declared exactly once.
   std::set<const TagDecl *> EmittedRecords;
+  /// Globals already written out, keyed by canonical declaration — see
+  /// `emitGlobal`. An `extern` in a header plus a definition here is one
+  /// object.
+  std::set<const VarDecl *> EmittedGlobals;
   std::set<std::string> Declared;
   std::set<const CXXRecordDecl *> Emitted;
 };

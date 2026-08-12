@@ -1,0 +1,21 @@
+corpus:      stb_sprintf
+findings:    12
+by default:  7
+
+by issue type:
+     6  uninitialized-read
+     5  maybe-divide-by-zero (off by default)
+     1  dead-store
+
+  stb_sprintf.c:1642:7         uninitialized-read       stbsp__raise_to_power10
+  stb_sprintf.c:1660:13        uninitialized-read       stbsp__raise_to_power10
+  stb_sprintf.c:1666:13        uninitialized-read       stbsp__raise_to_power10
+  stb_sprintf.c:1677:13        uninitialized-read       stbsp__raise_to_power10
+  stb_sprintf.c:1680:16        uninitialized-read       stbsp__raise_to_power10
+  stb_sprintf.c:1689:13        uninitialized-read       stbsp__raise_to_power10
+  stb_sprintf.c:1758:7         dead-store               stbsp__real_to_str
+  stb_sprintf.c:1786:10        maybe-divide-by-zero     stbsp__real_to_str
+  stb_sprintf.c:1802:14        maybe-divide-by-zero     stbsp__real_to_str
+  stb_sprintf.c:1803:10        maybe-divide-by-zero     stbsp__real_to_str
+  stb_sprintf.c:1824:34        maybe-divide-by-zero     stbsp__real_to_str
+  stb_sprintf.c:1825:10        maybe-divide-by-zero     stbsp__real_to_str
