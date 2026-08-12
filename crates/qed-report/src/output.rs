@@ -1,9 +1,13 @@
 //! Rendering findings.
 //!
-//! Text for humans, JSON for machines. SARIF is next and is deliberately not
-//! here yet: its shape should be settled against a checker that exists, and
-//! the JSON below is already laid out with SARIF's expectations in mind (a
-//! run with tool metadata, results with locations and code-flow steps).
+//! Text for humans, JSON for machines, SARIF for CI and IDEs.
+//!
+//! The JSON was laid out against SARIF's expectations from the start — a run
+//! with tool metadata, results with locations and code-flow steps — so the
+//! SARIF renderer at the bottom of this file is a mapping rather than a
+//! redesign. It was written last on purpose: its shape is decided by what a
+//! finding actually carries, and that was only settled once checkers existed
+//! to carry things.
 
 use crate::issue::Issue;
 use crate::log::IssueLog;
@@ -331,6 +335,111 @@ mod tests {
     fn an_empty_log_says_so() {
         assert!(text(&IssueLog::new(), &tool()).contains("No issues"));
     }
+
+    // -- SARIF ------------------------------------------------------------
+    //
+    // Parsed back as JSON rather than matched as text: SARIF is read by tools,
+    // and a test that greps for substrings passes on output no consumer can
+    // load.
+
+    fn parsed_sarif(log: &IssueLog) -> serde_json::Value {
+        serde_json::from_str(&sarif(log, &tool())).expect("SARIF must be valid JSON")
+    }
+
+    #[test]
+    fn sarif_has_the_envelope_consumers_dispatch_on() {
+        let value = parsed_sarif(&sample());
+        assert_eq!(value["version"], "2.1.0");
+        assert!(value["$schema"].as_str().unwrap().contains("sarif-2.1.0"));
+        assert_eq!(value["runs"][0]["tool"]["driver"]["name"], "qed");
+        assert_eq!(value["runs"][0]["results"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_result_points_at_a_rule_by_id_and_index() {
+        // `ruleIndex` is an index into `driver.rules`, and a wrong one makes a
+        // viewer show the wrong rule rather than fail — so it is worth
+        // asserting they agree.
+        let value = parsed_sarif(&sample());
+        let result = &value["runs"][0]["results"][0];
+        let index = result["ruleIndex"].as_u64().unwrap() as usize;
+        let rules = value["runs"][0]["tool"]["driver"]["rules"].as_array().unwrap();
+        assert_eq!(result["ruleId"], "dead-store");
+        assert_eq!(rules[index]["id"], "dead-store");
+    }
+
+    #[test]
+    fn severity_becomes_a_level_and_soundness_does_not() {
+        // SARIF has one axis where QED has two. Severity is how bad, which is
+        // what `level` means; soundness is how sure, which SARIF cannot say —
+        // so it goes to properties rather than being flattened into `level`
+        // and silently losing the distinction the report sorts on.
+        let value = parsed_sarif(&sample());
+        let result = &value["runs"][0]["results"][0];
+        assert_eq!(result["level"], "error"); // P1
+        assert_eq!(result["properties"]["soundness"], "sound");
+    }
+
+    #[test]
+    fn the_fingerprint_is_the_finding_id() {
+        // Which deliberately excludes the line number, so a finding survives
+        // the code above it moving. That is exactly what a partial fingerprint
+        // is for, and it is why this is not just the location hashed.
+        let log = sample();
+        let expected = log.issues()[0].id();
+        let value = parsed_sarif(&log);
+        assert_eq!(
+            value["runs"][0]["results"][0]["partialFingerprints"]["qedFindingId/v1"],
+            serde_json::Value::String(expected)
+        );
+    }
+
+    #[test]
+    fn a_trace_becomes_a_code_flow() {
+        let value = parsed_sarif(&sample());
+        let step = &value["runs"][0]["results"][0]["codeFlows"][0]["threadFlows"][0]["locations"][0];
+        assert_eq!(step["location"]["message"]["text"], "assigned here");
+        assert_eq!(
+            step["location"]["physicalLocation"]["region"]["startLine"],
+            4
+        );
+    }
+
+    #[test]
+    fn an_off_by_default_rule_says_so_in_its_configuration() {
+        // So a viewer showing "all rules" agrees with what a default run
+        // reports. Without it, `default_on` would be a fact the tool knows and
+        // never tells anyone downstream.
+        const OFF: IssueType = IssueType {
+            id: "maybe-dead-store",
+            severity: Severity::P3,
+            category: "correctness",
+            summary: "maybe",
+            default_on: false,
+        };
+        let mut log = IssueLog::new();
+        log.report(Issue::new(
+            "liveness",
+            OFF,
+            Procname::simple(Symbol::from("f")),
+            Loc::new(Symbol::from("a.c"), 1, 1),
+            "maybe",
+            Soundness::Heuristic,
+        ));
+        let value = parsed_sarif(&log);
+        let rule = &value["runs"][0]["tool"]["driver"]["rules"][0];
+        assert_eq!(rule["defaultConfiguration"]["enabled"], false);
+        assert_eq!(rule["defaultConfiguration"]["level"], "note");
+    }
+
+    #[test]
+    fn an_empty_run_is_still_a_valid_log() {
+        // CI uploads the file whether or not anything was found, and a
+        // consumer that cannot parse the clean case fails on the good day.
+        let value = parsed_sarif(&IssueLog::new());
+        assert_eq!(value["runs"][0]["results"].as_array().unwrap().len(), 0);
+        assert_eq!(value["runs"][0]["invocations"][0]["executionSuccessful"], true);
+    }
 }
 
 /// What the run could not look at.
@@ -390,4 +499,360 @@ fn render_coverage(out: &mut String, log: &IssueLog) {
              `--models <dir>` describes them (docs/MODELS.md)."
         );
     }
+}
+
+// --------------------------------------------------------------------- SARIF
+
+/// SARIF 2.1.0, for CI annotations and IDE problem panes.
+///
+/// # Why a hand-written serializer
+///
+/// SARIF is a large specification and QED emits a small, fixed corner of it.
+/// A crate that models the whole schema would be a dependency, a version to
+/// track, and a layer between a finding and what a reader sees in GitHub — for
+/// the sake of fields nothing here produces. What is emitted is the subset
+/// consumers actually read, and each choice below is a decision rather than a
+/// default.
+///
+/// # The mapping, and why each way round
+///
+/// | QED | SARIF | |
+/// |---|---|---|
+/// | `Severity::P1/P2/P3` | `level: error/warning/note` | severity is *how bad*, and SARIF's level is the same axis |
+/// | `Soundness` | `properties.soundness` | SARIF has no notion of confidence, and flattening it into `level` would lose the distinction the report sorts on |
+/// | `IssueType::default_on` | `defaultConfiguration.enabled` | so a viewer showing "all rules" agrees with what a default run reports |
+/// | `Issue::id()` | `partialFingerprints` | it deliberately excludes the line, so a finding survives the code above it moving — which is exactly what a fingerprint is for |
+/// | `TraceStep`s | `codeFlows[0].threadFlows[0].locations` | the shape GitHub and VS Code render as a walkable path |
+/// | `Approximation`s | `properties.approximations` | where the analysis gave up precision; nothing standard carries it, and dropping it would lose the field a wrong verdict is diagnosed from |
+///
+/// Locations are absolute `file:` URIs. A relative URI in SARIF is resolved
+/// against `originalUriBaseIds`, which means agreeing with whatever CI thinks
+/// the checkout root is; absolute is unambiguous, and the consumers that
+/// rewrite paths do it either way.
+pub fn sarif(log: &IssueLog, tool: &ToolInfo) -> String {
+    sarif_with_source(log, tool, &mut SourceMap::new())
+}
+
+/// As [`sarif`], with each finding's source line as its region snippet.
+pub fn sarif_with_source(log: &IssueLog, tool: &ToolInfo, sources: &mut SourceMap) -> String {
+    let issues = log.issues();
+
+    // Every rule referenced, in first-appearance order, so `ruleIndex` is
+    // stable for a given report.
+    let mut rules: Vec<&crate::IssueType> = Vec::new();
+    for issue in &issues {
+        if !rules.iter().any(|rule| rule.id == issue.issue_type.id) {
+            rules.push(&issue.issue_type);
+        }
+    }
+
+    let results: Vec<SarifResult> = issues
+        .iter()
+        .map(|issue| SarifResult {
+            rule_id: issue.issue_type.id,
+            rule_index: rules
+                .iter()
+                .position(|rule| rule.id == issue.issue_type.id)
+                .unwrap_or(0),
+            level: level_of(issue.issue_type.severity),
+            message: SarifMessage {
+                text: issue.message.clone(),
+            },
+            locations: vec![sarif_location(&issue.loc, sources)],
+            partial_fingerprints: [("qedFindingId/v1".to_string(), issue.id())]
+                .into_iter()
+                .collect(),
+            code_flows: code_flows(issue, sources),
+            properties: SarifResultProperties {
+                checker: issue.checker,
+                procedure: issue.procedure.to_string(),
+                soundness: issue.soundness.to_string(),
+                category: issue.issue_type.category,
+                artifacts: issue.artifacts.clone(),
+                approximations: issue
+                    .approximations
+                    .iter()
+                    .map(|approximation| {
+                        serde_json::to_value(approximation).unwrap_or(serde_json::Value::Null)
+                    })
+                    .collect(),
+            },
+        })
+        .collect();
+
+    let report = SarifLog {
+        schema: "https://json.schemastore.org/sarif-2.1.0.json",
+        version: "2.1.0",
+        runs: vec![SarifRun {
+            tool: SarifTool {
+                driver: SarifDriver {
+                    name: tool.name,
+                    version: tool.version,
+                    semantic_version: tool.version,
+                    information_uri: "https://github.com/qed-analysis/qed",
+                    rules: rules
+                        .iter()
+                        .map(|rule| SarifRule {
+                            id: rule.id,
+                            name: rule.id,
+                            short_description: SarifMessage {
+                                text: rule.summary.to_string(),
+                            },
+                            default_configuration: SarifConfiguration {
+                                enabled: rule.default_on,
+                                level: level_of(rule.severity),
+                            },
+                            properties: SarifRuleProperties {
+                                category: rule.category,
+                                // GitHub's code-scanning UI groups and filters
+                                // on `tags`, so the category is repeated there
+                                // rather than only in a place nothing reads.
+                                tags: vec![rule.category],
+                                severity: rule.severity.to_string(),
+                            },
+                        })
+                        .collect(),
+                },
+            },
+            // The commit the analyzer was built from, and whether its tree was
+            // dirty. A finding that cannot be tied to a build cannot be
+            // reproduced, and SARIF has nowhere standard to say it.
+            invocations: vec![SarifInvocation {
+                execution_successful: true,
+                properties: SarifInvocationProperties {
+                    commit: tool.commit,
+                    dirty: tool.dirty,
+                    coverage: log.coverage(),
+                    deduplicated: log.deduplicated(),
+                },
+            }],
+            results,
+        }],
+    };
+
+    serde_json::to_string_pretty(&report)
+        .unwrap_or_else(|error| format!("{{\"error\": \"could not serialize report: {error}\"}}"))
+}
+
+/// P1 blocks, P2 is worth fixing, P3 is worth knowing. SARIF's three levels
+/// carry the same three meanings to every consumer that reads them.
+fn level_of(severity: crate::Severity) -> &'static str {
+    match severity {
+        crate::Severity::P1 => "error",
+        crate::Severity::P2 => "warning",
+        crate::Severity::P3 => "note",
+    }
+}
+
+fn sarif_location(loc: &qed_ir::Loc, sources: &mut SourceMap) -> SarifLocation {
+    SarifLocation {
+        physical_location: SarifPhysicalLocation {
+            artifact_location: SarifArtifactLocation {
+                uri: uri_of(loc),
+            },
+            region: SarifRegion {
+                // SARIF counts from 1, as the IR does. A zero would be invalid
+                // rather than merely odd, so an unknown location is clamped.
+                start_line: loc.line.max(1),
+                start_column: loc.col.max(1),
+                snippet: sources
+                    .line(loc)
+                    .map(|line| SarifMessage {
+                        text: line.trim_end().to_string(),
+                    }),
+            },
+        },
+    }
+}
+
+fn uri_of(loc: &qed_ir::Loc) -> String {
+    match loc.file {
+        Some(file) => {
+            let path = file.to_string();
+            if path.starts_with('/') {
+                format!("file://{path}")
+            } else {
+                path
+            }
+        }
+        // A finding with no file is still worth emitting — it names a
+        // procedure — but it cannot claim to be about a file that exists.
+        None => "unknown".to_string(),
+    }
+}
+
+/// The trace, as the one code flow SARIF renderers walk.
+fn code_flows(issue: &Issue, sources: &mut SourceMap) -> Vec<SarifCodeFlow> {
+    if issue.trace.is_empty() {
+        return Vec::new();
+    }
+    let locations = issue
+        .trace
+        .iter()
+        .map(|step| SarifThreadFlowLocation {
+            location: SarifLocationWithMessage {
+                physical_location: sarif_location(&step.loc, sources).physical_location,
+                message: SarifMessage {
+                    text: step.message.clone(),
+                },
+            },
+            nesting_level: step.depth,
+        })
+        .collect();
+    vec![SarifCodeFlow {
+        thread_flows: vec![SarifThreadFlow { locations }],
+    }]
+}
+
+// The wire types. Field names are SARIF's, so they are renamed rather than
+// spelled in camelCase here.
+
+#[derive(Serialize)]
+struct SarifLog<'a> {
+    #[serde(rename = "$schema")]
+    schema: &'static str,
+    version: &'static str,
+    runs: Vec<SarifRun<'a>>,
+}
+
+#[derive(Serialize)]
+struct SarifRun<'a> {
+    tool: SarifTool,
+    invocations: Vec<SarifInvocation<'a>>,
+    results: Vec<SarifResult>,
+}
+
+#[derive(Serialize)]
+struct SarifTool {
+    driver: SarifDriver,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifDriver {
+    name: &'static str,
+    version: &'static str,
+    semantic_version: &'static str,
+    information_uri: &'static str,
+    rules: Vec<SarifRule>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifRule {
+    id: &'static str,
+    name: &'static str,
+    short_description: SarifMessage,
+    default_configuration: SarifConfiguration,
+    properties: SarifRuleProperties,
+}
+
+#[derive(Serialize)]
+struct SarifConfiguration {
+    enabled: bool,
+    level: &'static str,
+}
+
+#[derive(Serialize)]
+struct SarifRuleProperties {
+    category: &'static str,
+    tags: Vec<&'static str>,
+    severity: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifInvocation<'a> {
+    execution_successful: bool,
+    properties: SarifInvocationProperties<'a>,
+}
+
+#[derive(Serialize)]
+struct SarifInvocationProperties<'a> {
+    commit: &'static str,
+    dirty: bool,
+    coverage: &'a crate::Coverage,
+    deduplicated: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifResult {
+    rule_id: &'static str,
+    rule_index: usize,
+    level: &'static str,
+    message: SarifMessage,
+    locations: Vec<SarifLocation>,
+    partial_fingerprints: std::collections::BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    code_flows: Vec<SarifCodeFlow>,
+    properties: SarifResultProperties,
+}
+
+#[derive(Serialize)]
+struct SarifResultProperties {
+    checker: &'static str,
+    procedure: String,
+    soundness: String,
+    category: &'static str,
+    artifacts: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    approximations: Vec<serde_json::Value>,
+}
+
+#[derive(Serialize)]
+struct SarifMessage {
+    text: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifLocation {
+    physical_location: SarifPhysicalLocation,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifLocationWithMessage {
+    physical_location: SarifPhysicalLocation,
+    message: SarifMessage,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifPhysicalLocation {
+    artifact_location: SarifArtifactLocation,
+    region: SarifRegion,
+}
+
+#[derive(Serialize)]
+struct SarifArtifactLocation {
+    uri: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifRegion {
+    start_line: u32,
+    start_column: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    snippet: Option<SarifMessage>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifCodeFlow {
+    thread_flows: Vec<SarifThreadFlow>,
+}
+
+#[derive(Serialize)]
+struct SarifThreadFlow {
+    locations: Vec<SarifThreadFlowLocation>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SarifThreadFlowLocation {
+    location: SarifLocationWithMessage,
+    nesting_level: u32,
 }

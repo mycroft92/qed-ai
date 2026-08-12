@@ -74,7 +74,7 @@ gone and the frontend contract no longer has an independent test.
 | Option | Meaning |
 |---|---|
 | `--spec <path>` | Analyze a captured build instead of loose files |
-| `--format text\|json\|sarif` | Output format; `text` by default |
+| `--format text\|json\|sarif` | Output format; `text` by default. SARIF is 2.1.0 |
 | `--out <path>` | Write findings here instead of stdout |
 | `--checkers <a,b,...>` | Run only these; default is every default-on checker |
 | `--disable <a,b,...>` | Run everything except these |

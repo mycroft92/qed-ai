@@ -46,7 +46,8 @@ commands:
       same code path.
 
         --spec <path>        analyze a captured build instead of loose files
-        --format text|json   output format          [default: text]
+        --format text|json|sarif
+                             output format          [default: text]
         --out <path>         write the report here instead of stdout
         --checkers <a,b>     run only these checkers
         --disable <a,b>      run everything except these

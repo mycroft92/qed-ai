@@ -25,7 +25,9 @@ pub mod source;
 
 pub use issue::{Approximation, Issue, IssueType, Severity, Soundness, TraceStep};
 pub use log::{Coverage, IssueLog};
-pub use output::{ToolInfo, json, json_with_source, text, text_with_source};
+pub use output::{
+    ToolInfo, json, json_with_source, sarif, sarif_with_source, text, text_with_source,
+};
 pub use source::SourceMap;
 
 /// The artifact id used when no spec has supplied real ones.

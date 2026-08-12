@@ -448,7 +448,7 @@ The sequence matters; each step exercises the previous one's weak points.
    fixtures, and surfaced the frontend's missing scope metadata — since fixed.
 5. `qed-report` — issues, traces, source anchoring. Ahead of summaries, not
    after: the first checker is intraprocedural, so it needs somewhere to put
-   findings before it needs anything interprocedural. *Done except SARIF.*
+   findings before it needs anything interprocedural. *Done*, SARIF included.
    Findings quote the original source, so a user never has to read IR.
 6. `qed-summaries` + `qed-driver` — make something trivially interprocedural
    work before interprocedural precision matters. *Done.* Typed sharded store,

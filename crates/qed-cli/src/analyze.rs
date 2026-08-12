@@ -64,6 +64,8 @@ enum Format {
     #[default]
     Text,
     Json,
+    /// SARIF 2.1.0 — what CI annotations and IDE problem panes read.
+    Sarif,
 }
 
 pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
@@ -90,9 +92,10 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
                 options.format = match text.as_str() {
                     "text" => Format::Text,
                     "json" => Format::Json,
+                    "sarif" => Format::Sarif,
                     other => {
                         error!(format = other, "unknown output format");
-                        eprintln!("qed: unknown format `{other}` (text, json)");
+                        eprintln!("qed: unknown format `{other}` (text, json, sarif)");
                         return exit::tool_error();
                     }
                 };
@@ -512,6 +515,7 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
     let rendered = match options.format {
         Format::Text => qed_report::text_with_source(&log, &tool, &mut sources),
         Format::Json => qed_report::json_with_source(&log, &tool, &mut sources),
+        Format::Sarif => qed_report::sarif_with_source(&log, &tool, &mut sources),
     };
 
     // `--explain` answers one question, so it replaces the report rather than
