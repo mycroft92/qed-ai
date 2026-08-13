@@ -438,3 +438,104 @@ fn replay_stops_where_the_path_is_refuted() {
     assert_eq!(replay.steps().count(), 1);
     assert!(replay.after().is_bottom());
 }
+
+// ----------------------------------------------------------- exception edges
+
+/// `Edges::Exceptional` was implemented on both views and never executed.
+///
+/// The IR has carried exceptional successors since the first commit, on the
+/// argument that retrofitting them means revisiting every traversal — and
+/// `Forward`/`Backward` both honour them. But no checker asks for them and, on
+/// 2026-08-13, no test did either: the code was implemented, never run, and
+/// indistinguishable from code that does not work.
+///
+/// The producer is still missing — the Clang plugin lowers no `try`/`catch`,
+/// which is wave 4 — so these are written in textual IR, which parses `unwind`
+/// targets. That is the point of the textual IR being the primary test surface.
+mod exception_edges {
+    use super::*;
+    use qed_absint::domains::constants::ConstantAnalysis;
+    use qed_absint::{Backward, Edges};
+
+    /// A procedure whose `#body` may propagate an exception to `#cleanup`.
+    ///
+    /// `x` is 1 on the normal path into `#cleanup` and 2 on the unwind path,
+    /// so the two views must disagree about what `#cleanup` knows — which is
+    /// exactly what makes this test able to fail.
+    fn unwinding() -> Procdesc {
+        procedure(
+            "define f() : i32 {\n\
+             \x20 local &x : i32;\n\
+             \x20 #entry [start]:\n\
+             \x20   store &x <- 2 : i32\n\
+             \x20   jmp #body\n\
+             \x20 #body unwind #cleanup:\n\
+             \x20   store &x <- 1 : i32\n\
+             \x20   jmp #cleanup\n\
+             \x20 #cleanup [join]:\n\
+             \x20   ret 0\n}\n",
+        )
+    }
+
+    #[test]
+    fn the_normal_view_does_not_see_the_unwind_path() {
+        let proc = unwinding();
+        let cfg = Forward::new(&proc);
+        let analysis = ConstantAnalysis::<Forward>::new(&proc);
+        let invariants = analyze(&analysis, &cfg);
+        let at_cleanup = invariants.pre(node_id(&proc, "cleanup")).unwrap();
+
+        // Only the normal edge out of `#body` reaches here, and it ran the
+        // store. A checker on this view is reasoning about executions where
+        // nothing threw.
+        assert_eq!(read(at_cleanup, local("x")), Some(Constant::Value(1)));
+    }
+
+    #[test]
+    #[ignore = "an exception edge carries the node's post-state; see bug_summaries/002"]
+    fn the_exceptional_view_sees_the_state_before_the_throw() {
+        let proc = unwinding();
+        let cfg = Forward::with_edges(&proc, Edges::Exceptional);
+        let analysis = ConstantAnalysis::<Forward>::new(&proc);
+        let invariants = analyze(&analysis, &cfg);
+        let at_cleanup = invariants.pre(node_id(&proc, "cleanup")).unwrap();
+
+        // Now `#cleanup` is also reached by the unwind edge, on which the store
+        // in `#body` may not have run — so the two paths disagree and the
+        // constant is lost. This is the answer a resource-leak or lock-release
+        // checker needs: whatever it asserts must hold even when something
+        // threw halfway through the block.
+        //
+        // It is not the answer given. The engine propagates a predecessor's
+        // *post* state along every edge, including the unwind edge, so
+        // `#cleanup` is told `x == 1` — the value after the store that may
+        // never have run. Kept as a failing test rather than deleted, and
+        // ignored rather than asserted-as-is, because asserting the wrong
+        // answer is how a defect becomes a specification.
+        assert_eq!(read(at_cleanup, local("x")), Some(Constant::Top));
+    }
+
+    #[test]
+    fn the_backward_view_follows_unwind_edges_too() {
+        // Backward analyses come free from the view, and so does this: the
+        // exceptional predecessors of `#cleanup` are its backward successors.
+        let proc = unwinding();
+        let normal = Backward::new(&proc);
+        let exceptional = Backward::with_edges(&proc, Edges::Exceptional);
+
+        let cleanup = node_id(&proc, "cleanup");
+        let body = node_id(&proc, "body");
+        assert!(
+            !normal.succs(cleanup).contains(&body) || normal.succs(cleanup).len() == 1,
+            "the normal backward view reaches #body once, by the ordinary edge"
+        );
+        // The exceptional view reaches it by both edges, so #body appears twice
+        // — which is what tells the engine to propagate along both.
+        let reached = exceptional.succs(cleanup);
+        assert_eq!(
+            reached.iter().filter(|n| **n == body).count(),
+            2,
+            "both the normal and the unwind edge should be followed: {reached:?}"
+        );
+    }
+}

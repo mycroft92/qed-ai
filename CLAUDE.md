@@ -268,7 +268,10 @@ main trait by a bounded `Disjuncts<D, MAX>` wrapper domain.
 
 `ProcCfg` is a trait with adapters, so one engine serves every traversal
 direction: `Forward` / `Backward` (swaps preds and succs — backward analyses
-come free) and `Edges::Normal` / `Edges::Exceptional` on either.
+come free) and `Edges::Normal` / `Edges::Exceptional` on either. **Exception
+edges do not yet carry the right state** — see
+`qed-absint/bug_summaries/002`; they are sound only for nodes whose
+instructions cannot throw, which is nothing worth relying on.
 
 Instruction-granular states come from `Replay` rather than from a
 `OneInstrPerNode` view. A view presenting each instruction as its own node

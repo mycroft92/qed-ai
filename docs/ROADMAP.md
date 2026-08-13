@@ -275,10 +275,17 @@ which is why cost is four waves later rather than adjacent.
 | `unnecessary-copy`, `const-refable-param` | Pulse |
 | `readonly-shared-ptr-param` | Pulse |
 | `static-init-order-fiasco` | SIOF *(deprecated upstream)* |
+| exception edges that carry the right state | — |
 
 Frontend-heavy rather than domain-heavy, and the wave where C++ stops being a
 rounding error: the corpus lowers at 61.5% today and every refusal is a
 construct this wave adds.
+
+Exception edges belong here because this is where they first have a producer.
+`Edges::Exceptional` exists on both CFG views and is **wrong** as written — it
+carries a node's post-state along the unwind edge, as if the whole block had
+run before throwing. See `qed-absint/bug_summaries/002` for what fixing it
+needs, including why `pre ⊔ post` is not the patch.
 
 SIOF is the one item here that leans on **GI** rather than **L**, and it fits
 the existing architecture unusually well — a per-artifact summary of what each
