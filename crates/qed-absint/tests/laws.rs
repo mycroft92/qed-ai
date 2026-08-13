@@ -14,7 +14,7 @@ use qed_absint::HasTop;
 use qed_absint::domains::interval_set::IntervalSet;
 use qed_absint::domains::intervals::{Bound, Interval};
 use qed_absint::domains::scalar::ScalarValue;
-use qed_absint::Traced;
+use qed_absint::{CountDomain, Traced};
 use qed_ir::BinOp;
 use qed_absint::{
     AbstractDomain, BooleanAnd, BooleanOr, Disjuncts, FiniteSet, Flat, InvertedMap, InvertedSet,
@@ -197,6 +197,14 @@ fn traced_interval() -> impl Strategy<Value = Traced<Interval>> {
     })
 }
 
+fn count() -> impl Strategy<Value = CountDomain<4>> {
+    prop_oneof![
+        Just(CountDomain::Bottom),
+        (0u32..7).prop_map(CountDomain::exactly),
+        Just(CountDomain::Top),
+    ]
+}
+
 fn finite_set() -> impl Strategy<Value = FiniteSet<u8>> {
     prop::collection::vec(0u8..5, 0..4)
         .prop_map(|items| items.into_iter().fold(FiniteSet::empty(), |s, i| s.insert(i)))
@@ -251,6 +259,7 @@ check_lattice_laws!(flat_lattice, Flat<i128>, flat());
 check_lattice_laws!(interval_lattice, Interval, interval());
 check_lattice_laws!(interval_set_lattice, IntervalSet<16>, interval_set());
 check_lattice_laws!(traced_lattice, Traced<Interval>, traced_interval());
+check_lattice_laws!(count_lattice, CountDomain<4>, count());
 check_lattice_laws!(finite_set_lattice, FiniteSet<u8>, finite_set());
 check_lattice_laws!(inverted_set_lattice, InvertedSet<u8>, inverted_set());
 check_lattice_laws!(map_lattice, MapDomain<u8, Flat<i128>>, map_domain());
@@ -269,6 +278,7 @@ check_domain_laws!(flat_domain, Flat<i128>, flat());
 check_domain_laws!(interval_domain, Interval, interval());
 check_domain_laws!(interval_set_domain, IntervalSet<16>, interval_set());
 check_domain_laws!(traced_domain, Traced<Interval>, traced_interval());
+check_domain_laws!(count_domain, CountDomain<4>, count());
 check_domain_laws!(finite_set_domain, FiniteSet<u8>, finite_set());
 check_domain_laws!(map_domain_bottom, MapDomain<u8, Flat<i128>>, map_domain());
 check_domain_laws!(pair_domain, Pair<Flat<i128>, FiniteSet<u8>>, pair());
@@ -648,5 +658,67 @@ mod provenance {
             state = widened;
         }
         panic!("widening a traced value did not stabilize: {state:?}");
+    }
+}
+
+/// What a bounded counter is for, and what saturating costs.
+mod counting {
+    use super::*;
+
+    type Count = CountDomain<4>;
+
+    #[test]
+    fn counts_that_disagree_join_to_top() {
+        // The reading a balanced-pairs checker wants: not "somewhere between
+        // one and two", but "the paths disagree", which is the thing to report.
+        let once = Count::exactly(1);
+        let twice = Count::exactly(2);
+        assert_eq!(once.join(&twice), Count::Top);
+        assert_eq!(once.join(&once), once);
+    }
+
+    #[test]
+    fn the_order_is_flat_between_counts() {
+        // `1 ⊑ 2` would say a lock held once is a lock held twice.
+        assert!(!Count::exactly(1).leq(&Count::exactly(2)));
+        assert!(Count::exactly(1).leq(&Count::Top));
+        assert!(Count::bottom().leq(&Count::exactly(1)));
+    }
+
+    #[test]
+    fn counting_saturates_rather_than_climbing() {
+        // Why the bound exists: an unbounded counter is an infinite ascending
+        // chain, so a loop that increments one never reaches a fixpoint.
+        let mut count = Count::zero();
+        for _ in 0..50 {
+            count = count.increment();
+        }
+        assert_eq!(count, Count::exactly(4));
+        assert!(count.is_saturated());
+    }
+
+    #[test]
+    fn decrementing_a_saturated_count_stays_saturated() {
+        // At MAX the real count is unknown, so taking one off would invent
+        // precision the domain never had.
+        assert!(Count::exactly(4).decrement().is_saturated());
+        assert_eq!(Count::exactly(2).decrement(), Count::exactly(1));
+        assert_eq!(Count::zero().decrement(), Count::zero());
+    }
+
+    #[test]
+    fn widening_is_join_because_the_lattice_is_finite() {
+        // Stated as a test so that anyone who gives `CountDomain` an unbounded
+        // variant finds out here rather than from a hung analysis.
+        let mut state = Count::zero();
+        for step in 0..50 {
+            let next = state.join(&Count::exactly(step % 7));
+            let widened = Count::widen(&state, &next, step);
+            if widened == state {
+                return;
+            }
+            state = widened;
+        }
+        panic!("a finite lattice must stabilize: {state:?}");
     }
 }

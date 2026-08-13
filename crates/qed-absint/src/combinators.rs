@@ -1208,3 +1208,129 @@ impl<D: fmt::Debug> fmt::Debug for Traced<D> {
         write!(f, "⟩")
     }
 }
+
+// --------------------------------------------------------------- CountDomain
+
+/// A counter that stops counting at `MAX`.
+///
+/// "How many times has this happened on the way here" — locks taken, `malloc`
+/// calls not yet freed, retries. The answer matters up to a point and then
+/// stops mattering: what a checker asks is *zero, one, or more than one*, and
+/// the difference between eleven and twelve decides nothing.
+///
+/// # Why a bound rather than a plain integer
+///
+/// A counter is an ascending chain with no top, so a loop that increments one
+/// climbs forever and the fixpoint never terminates. The two ways out are a
+/// widening that jumps to infinity — which is what [`Interval`] does — or a
+/// finite lattice, which is this. Saturating at `MAX` makes the height
+/// `MAX + 2`, so `widen` can be `join` and termination needs no argument.
+///
+/// [`Interval`]: crate::domains::intervals::Interval
+///
+/// # The order
+///
+/// ```text
+///        Top          "some number, or several different ones"
+///      / | | \
+///     0  1  2  …  MAX (saturating)
+///      \ | | /
+///        Bottom       unreachable
+/// ```
+///
+/// Flat, deliberately. `1 ⊑ 2` would say a lock held once is a lock held
+/// twice, and a checker asking "is exactly one held here" would get the wrong
+/// answer at every join. Two different counts join to `Top`, which reads as
+/// "the paths disagree" — the thing worth reporting for a balanced-pairs check.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum CountDomain<const MAX: u32> {
+    Bottom,
+    /// Exactly this many, saturating at `MAX`.
+    Exactly(u32),
+    /// The paths that reach here disagree about how many.
+    Top,
+}
+
+impl<const MAX: u32> CountDomain<MAX> {
+    pub fn exactly(count: u32) -> Self {
+        CountDomain::Exactly(count.min(MAX))
+    }
+
+    pub fn zero() -> Self {
+        CountDomain::Exactly(0)
+    }
+
+    /// One more, saturating. Saturation is not an approximation the caller has
+    /// to handle: at `MAX` the domain has already said "this many or more".
+    pub fn increment(self) -> Self {
+        match self {
+            CountDomain::Exactly(n) => CountDomain::Exactly((n + 1).min(MAX)),
+            other => other,
+        }
+    }
+
+    /// One fewer, saturating at zero.
+    ///
+    /// Note that decrementing from `MAX` stays at `MAX`: once the count
+    /// saturated, the real value is unknown and taking one off it would invent
+    /// precision. A checker that needs exact counts past `MAX` needs a bigger
+    /// `MAX`, not a cleverer decrement.
+    pub fn decrement(self) -> Self {
+        match self {
+            CountDomain::Exactly(n) if n == MAX => CountDomain::Exactly(MAX),
+            CountDomain::Exactly(n) => CountDomain::Exactly(n.saturating_sub(1)),
+            other => other,
+        }
+    }
+
+    /// The count, when every path agrees on it.
+    pub fn as_exact(self) -> Option<u32> {
+        match self {
+            CountDomain::Exactly(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// Whether the count saturated, so "this many" means "this many or more".
+    pub fn is_saturated(self) -> bool {
+        matches!(self, CountDomain::Exactly(n) if n == MAX)
+    }
+}
+
+impl<const MAX: u32> AbstractDomain for CountDomain<MAX> {
+    fn bottom() -> Self {
+        CountDomain::Bottom
+    }
+
+    fn is_bottom(&self) -> bool {
+        matches!(self, CountDomain::Bottom)
+    }
+}
+
+impl<const MAX: u32> LatticeValue for CountDomain<MAX> {
+    fn leq(&self, rhs: &Self) -> bool {
+        match (self, rhs) {
+            (CountDomain::Bottom, _) | (_, CountDomain::Top) => true,
+            (CountDomain::Exactly(a), CountDomain::Exactly(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    fn join(&self, rhs: &Self) -> Self {
+        match (self, rhs) {
+            (CountDomain::Bottom, other) | (other, CountDomain::Bottom) => *other,
+            (CountDomain::Exactly(a), CountDomain::Exactly(b)) if a == b => *self,
+            _ => CountDomain::Top,
+        }
+    }
+
+    // `widen` is the default `join`, which is correct here and only here
+    // because the lattice is finite: `MAX + 2` elements, so no chain ascends
+    // for longer than that.
+}
+
+impl<const MAX: u32> HasTop for CountDomain<MAX> {
+    fn top() -> Self {
+        CountDomain::Top
+    }
+}
