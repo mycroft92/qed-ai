@@ -689,17 +689,28 @@ mod tests {
         Hashes { semantic, full }
     }
 
+    /// Distinguishes one scratch database from the next.
+    ///
+    /// A counter rather than a clock, and that is the whole point: this used to
+    /// be `SystemTime::now().as_nanos()`, and two tests that both asked for a
+    /// scratch called "evict" got the *same path* whenever they started within
+    /// one tick of each other — which the test runner arranges regularly, since
+    /// it starts them on threads at once. redb then refuses the second open
+    /// with "Database already open", and `Scratch::new`'s `remove_file` deletes
+    /// the other test's database on the way past.
+    ///
+    /// It failed about once in fifteen runs, more often on a loaded machine,
+    /// and never under `--test-threads=1`. **A timestamp is not an identity.**
+    static NEXT_SCRATCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
     struct Scratch(std::path::PathBuf);
     impl Scratch {
         fn new(name: &str) -> Scratch {
             let path = std::env::temp_dir().join(format!(
-                "qed-cache-{}-{}-{:?}.redb",
+                "qed-cache-{}-{}-{}.redb",
                 std::process::id(),
                 name,
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .unwrap()
-                    .as_nanos()
+                NEXT_SCRATCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             ));
             let _ = std::fs::remove_file(&path);
             Scratch(path)
