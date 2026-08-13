@@ -67,8 +67,7 @@ use qed_absint::cfg::{Forward, ProcCfg};
 use qed_absint::combinators::Lifted;
 use qed_absint::domains::interval_set::Intervals;
 use qed_absint::domains::scalar::{ScalarAnalysis, ScalarValue};
-use qed_absint::transfer::TransferFunctions;
-use qed_absint::{AbstractDomain, fixpoint};
+use qed_absint::{AbstractDomain, Replay, fixpoint};
 use qed_ir::{Exp, Instr, PruneKind};
 use qed_ir::{Procdesc};
 use qed_report::{Issue, IssueLog, IssueType, Severity, Soundness};
@@ -116,18 +115,18 @@ impl Checker for ConstantCondition {
                 continue; // unreachable: its conditions are not facts about the program
             }
 
-            // Replay the node. A prune is usually the first instruction, but a
-            // node may hold several, and the state each one sees is the state
-            // its predecessors left.
-            let mut state = entry.clone();
-            for (index, instr) in cfg.instrs(node).iter().enumerate() {
+            // A prune is usually the first instruction, but a node may hold
+            // several, and the state each one sees is the state its
+            // predecessors left.
+            let replay = Replay::of(&analysis, &cfg, node, entry.clone());
+            for step in replay.steps() {
                 if let Instr::Prune {
                     cond,
                     true_branch,
                     kind,
                     loc,
-                } = instr
-                    && let Lifted::Value(pair) = &state
+                } = step.instr
+                    && let Lifted::Value(pair) = &step.pre
                     && reportable(*kind, cond)
                     && let Some(verdict) = decide(&analysis, &pair.first, cond)
                 {
@@ -151,7 +150,6 @@ impl Checker for ConstantCondition {
                         Self::SOUNDNESS,
                     ));
                 }
-                state = analysis.exec_instr(state, &cfg, node, index, instr);
             }
         }
     }

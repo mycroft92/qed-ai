@@ -361,3 +361,80 @@ fn a_disequality_guard_reaches_the_variable_it_loaded() {
         .expect("the zero branch is reachable");
     assert_eq!(zero.as_constant(), Some(0), "{zero:?}");
 }
+
+// ------------------------------------------------- instruction-granular states
+
+/// The state before each instruction, which the invariant map does not hold.
+#[test]
+fn replay_gives_the_state_before_each_instruction() {
+    use qed_absint::HasTop;
+    use qed_absint::Replay;
+    use qed_absint::domains::intervals::IntervalAnalysis;
+
+    let proc = procedure(
+        "define f() : i32 {\n\
+         \x20 local &x : i32;\n\
+         \x20 #entry [start]:\n\
+         \x20   store &x <- 1 : i32\n\
+         \x20   store &x <- 2 : i32\n\
+         \x20   store &x <- 3 : i32\n\
+         \x20   ret 0\n}\n",
+    );
+    let cfg = Forward::new(&proc);
+    let analysis = IntervalAnalysis::<Forward>::new(&proc);
+    let invariants = analyze(&analysis, &cfg);
+
+    let entry = invariants.pre(node_id(&proc, "entry")).unwrap().clone();
+    let replay = Replay::of(&analysis, &cfg, node_id(&proc, "entry"), entry);
+
+    // Three instructions, and each sees what the ones before it left — which
+    // is the whole point: `pre(node)` alone says only what the first sees.
+    let seen: Vec<Option<Interval>> = replay
+        .steps()
+        .map(|step| read(&step.pre, local("x")))
+        .collect();
+    assert_eq!(seen.len(), 3);
+    assert_eq!(seen[0], Some(Interval::top()));
+    assert_eq!(seen[1], Some(Interval::range(1, 1)));
+    assert_eq!(seen[2], Some(Interval::range(2, 2)));
+
+    // And `after` is what the terminator sees.
+    assert_eq!(read(replay.after(), local("x")), Some(Interval::range(3, 3)));
+}
+
+/// A refuted path ends the walk, as it does in the engine.
+#[test]
+fn replay_stops_where_the_path_is_refuted() {
+    use qed_absint::Replay;
+    use qed_absint::domains::intervals::IntervalAnalysis;
+
+    let proc = procedure(
+        "define f() : i32 {\n\
+         \x20 local &x : i32;\n\
+         \x20 #entry [start]:\n\
+         \x20   store &x <- 1 : i32\n\
+         \x20   %n0 = load &x : i32\n\
+         \x20   jmp #dead, #live\n\
+         \x20 #dead [prune]:\n\
+         \x20   prune [if] %n0 == 2\n\
+         \x20   store &x <- 9 : i32\n\
+         \x20   ret 1\n\
+         \x20 #live [prune]:\n\
+         \x20   prune [if] not %n0 == 2\n\
+         \x20   ret 0\n}\n",
+    );
+    let cfg = Forward::new(&proc);
+    let analysis = IntervalAnalysis::<Forward>::new(&proc);
+    let invariants = analyze(&analysis, &cfg);
+
+    let node = node_id(&proc, "dead");
+    let entry = invariants.pre(node).unwrap().clone();
+    let replay = Replay::of(&analysis, &cfg, node, entry);
+
+    // The prune is step 0 and refutes the path; the store after it cannot run,
+    // so a checker replaying this node is never handed a state for it. Asking
+    // questions of instructions past a refutation is asking about code that
+    // does not execute.
+    assert_eq!(replay.steps().count(), 1);
+    assert!(replay.after().is_bottom());
+}

@@ -268,8 +268,15 @@ main trait by a bounded `Disjuncts<D, MAX>` wrapper domain.
 
 `ProcCfg` is a trait with adapters, so one engine serves every traversal
 direction: `Forward` / `Backward` (swaps preds and succs — backward analyses
-come free), `Normal` / `Exceptional`, and `OneInstrPerNode` for checkers that
-need instruction-granular invariant maps.
+come free) and `Edges::Normal` / `Edges::Exceptional` on either.
+
+Instruction-granular states come from `Replay` rather than from a
+`OneInstrPerNode` view. A view presenting each instruction as its own node
+would need a synthetic `NodeId` space, and `ProcCfg::procdesc` hands back the
+real `Procdesc` that checkers index with the id they were given — so every
+`proc.node(id)` would silently read a different node. Replaying a node from its
+`pre` state costs nothing the engine has not already computed and needs no
+second id space.
 
 ### The fixpoint engine
 

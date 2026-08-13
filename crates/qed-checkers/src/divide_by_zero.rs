@@ -97,7 +97,7 @@ use qed_absint::domains::interval_set::Intervals;
 use qed_absint::domains::scalar::{ScalarAnalysis, ScalarEnv};
 use qed_absint::transfer::Disjunctive;
 use qed_absint::domains::scalar::{LoadLinks, ScalarValue};
-use qed_absint::{AbstractDomain, fixpoint};
+use qed_absint::{AbstractDomain, Replay, fixpoint};
 use qed_ir::{BinOp, Exp, Instr, Loc, Procdesc};
 use qed_report::{Approximation, Issue, IssueLog, IssueType, Severity, Soundness};
 use qed_summaries::SummaryStore;
@@ -166,43 +166,31 @@ impl Checker for DivideByZero {
                 continue; // unreachable
             }
 
-            // Replay the node: a `prune` earlier in it may already have refuted
+            // Replayed: a `prune` earlier in the node may already have refuted
             // the alternative a later division would have been judged against.
-            let mut state: State = entry.clone();
-            for (index, instr) in cfg.instrs(node).iter().enumerate() {
-                for (divisor, at) in divisions_in(instr) {
-                    if let Some(verdict) = verdict_for(&analysis, &state, &divisor) {
+            let replay: Replay<'_, State> = Replay::of(&analysis, &cfg, node, entry.clone());
+            for step in replay.steps() {
+                for (divisor, at) in divisions_in(step.instr) {
+                    if let Some(verdict) = verdict_for(&analysis, &step.pre, &divisor) {
                         trace!(?divisor, ?verdict, "divisor can be zero");
-                        report(proc, at, verdict, &state, log);
+                        report(proc, at, verdict, &step.pre, log);
                     }
                 }
-                state = analysis_step(&analysis, state, &cfg, node, index, instr);
             }
 
             // The terminator too. `return a / b` puts the division in
             // `Terminator::Ret`, not in any instruction — and a checker that
             // walks only instructions is silent on the commonest shape there
             // is, without anything indicating it looked.
+            let after = replay.after();
             for (divisor, at) in divisions_in_terminator(proc, node) {
-                if let Some(verdict) = verdict_for(&analysis, &state, &divisor) {
+                if let Some(verdict) = verdict_for(&analysis, after, &divisor) {
                     trace!(?divisor, ?verdict, "divisor can be zero");
-                    report(proc, at, verdict, &state, log);
+                    report(proc, at, verdict, after, log);
                 }
             }
         }
     }
-}
-
-fn analysis_step(
-    analysis: &Analysis<'_>,
-    state: State,
-    cfg: &Forward<'_>,
-    node: qed_ir::NodeId,
-    index: usize,
-    instr: &Instr,
-) -> State {
-    use qed_absint::transfer::TransferFunctions;
-    analysis.exec_instr(state, cfg, node, index, instr)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

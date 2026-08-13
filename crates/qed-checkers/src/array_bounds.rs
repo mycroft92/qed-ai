@@ -76,8 +76,7 @@ use qed_absint::combinators::Lifted;
 use qed_absint::domains::interval_set::Intervals;
 use qed_absint::domains::intervals::Bound;
 use qed_absint::domains::scalar::{ScalarAnalysis, ScalarEnv};
-use qed_absint::transfer::TransferFunctions;
-use qed_absint::{AbstractDomain, fixpoint};
+use qed_absint::{AbstractDomain, Replay, fixpoint};
 use qed_ir::{Exp, Instr, Loc, NodeId, Procdesc, Pvar, Terminator, Ty, TyKind};
 use qed_report::{Issue, IssueLog, IssueType, Severity, Soundness};
 use qed_summaries::SummaryStore;
@@ -145,20 +144,19 @@ impl Checker for ArrayBounds {
                 continue; // unreachable
             }
 
-            let mut state = entry.clone();
-            for (index, instr) in cfg.instrs(node).iter().enumerate() {
-                if let Lifted::Value(pair) = &state {
-                    for (base, idx, at) in accesses_in(instr) {
+            let replay = Replay::of(&analysis, &cfg, node, entry.clone());
+            for step in replay.steps() {
+                if let Lifted::Value(pair) = &step.pre {
+                    for (base, idx, at) in accesses_in(step.instr) {
                         check(proc, &analysis, &pair.first, &lengths, &base, &idx, at, log);
                     }
                 }
-                state = analysis.exec_instr(state, &cfg, node, index, instr);
             }
 
             // `return xs[4]` puts the access in the terminator, where a checker
             // that walks only instructions is silent — the same gap
             // `divide-by-zero` had to close.
-            if let Lifted::Value(pair) = &state {
+            if let Lifted::Value(pair) = replay.after() {
                 for (base, idx, at) in accesses_in_terminator(proc, node) {
                     check(proc, &analysis, &pair.first, &lengths, &base, &idx, at, log);
                 }
