@@ -38,8 +38,8 @@ pub mod wto;
 
 pub use cfg::{Backward, Direction, Edges, Forward, ProcCfg};
 pub use combinators::{
-    BooleanAnd, BooleanOr, Disjuncts, Effort, FiniteSet, Flat, InvertedMap, InvertedSet, Lifted,
-    MapDomain, Pair,
+    BooleanAnd, BooleanOr, Disjuncts, Effort, Event, FiniteSet, Flat, InvertedMap, InvertedSet,
+    Lifted, MapDomain, Pair, Traced,
 };
 pub use domain::{AbstractDomain, HasTop, LatticeValue, join_all};
 pub use fixpoint::{Config, InvariantMap, analyze, run};

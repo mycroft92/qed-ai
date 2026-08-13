@@ -977,3 +977,234 @@ impl fmt::Display for Effort {
         })
     }
 }
+
+// ------------------------------------------------------------------- Traced
+
+/// Something that happened to a value, and where.
+///
+/// The provenance element. `Loc` and a message, and nothing else: this crate
+/// sits below `qed-report`, so it cannot borrow that crate's `TraceStep` — and
+/// should not, since a step in a *report* carries a procedure name and a
+/// nesting depth that a domain has no business knowing. A checker converts
+/// these into report steps when it reports, which is the one place both types
+/// are in scope.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Event {
+    pub loc: qed_ir::Loc,
+    /// `Arc<str>` rather than `String`: abstract states are cloned on every
+    /// join, and the message is written once and copied thereafter.
+    pub message: std::sync::Arc<str>,
+}
+
+impl Event {
+    pub fn new(loc: qed_ir::Loc, message: impl AsRef<str>) -> Event {
+        Event {
+            loc,
+            message: std::sync::Arc::from(message.as_ref()),
+        }
+    }
+}
+
+/// How many events one value carries before it stops accumulating them.
+///
+/// The *origin* of a value is what a reader needs — where it was assigned,
+/// where it was passed. The twentieth step of it being moved around is not, and
+/// a value that has been through twenty steps in one procedure is being
+/// reported on badly for other reasons.
+pub const MAX_EVENTS: usize = 16;
+
+/// A domain value that remembers how it got that way.
+///
+/// CLAUDE.md rule 8: *provenance is threaded by the domain from the start, not
+/// reconstructed at report time.* A report saying "null here" without
+/// "assigned here → passed here → dereferenced here" is not actionable, and the
+/// reconstruction cannot be added later to a domain that did not carry it —
+/// by then the intermediate states are gone.
+///
+/// # Provenance is carried, not ordered
+///
+/// This is the design decision the wrapper turns on, and it is deliberate:
+/// **`leq` and `PartialEq` look only at the value.** Two values that agree and
+/// differ in how they got there are the *same element of the lattice*.
+///
+/// The alternative — ordering by provenance too — does not work, and not
+/// merely for elegance. Traces grow along a loop, so a state would differ from
+/// the previous iteration's forever, the engine would never see a fixpoint, and
+/// the analysis would not terminate. Rule 8 would have bought a hang.
+///
+/// Two consequences worth stating, because both are visible from outside:
+///
+/// - The engine stops when values stop changing, so **the trace kept is the
+///   one that arrived first** at the fixpoint. Which that is depends on
+///   iteration order, and the weak topological order fixes iteration order —
+///   so a run is reproducible, which is what rule 4 requires. It is not
+///   necessarily the trace a human would have chosen.
+/// - `assert_eq!` on two `Traced` values ignores their traces. That is the
+///   point, but it surprises the first person who writes such a test.
+///
+/// # What a join does with two stories
+///
+/// Keeps the **shorter** one. Two paths reach a join with different histories;
+/// the value is the join of both, and the shortest witness is the most useful
+/// explanation of it. Ties keep the left, which is what the traversal reached
+/// first.
+///
+/// Concatenating instead is the obvious alternative and is worse: the trace
+/// would grow without bound along any path through a loop, and it would
+/// describe a route no single execution takes.
+#[derive(Clone)]
+pub struct Traced<D> {
+    value: D,
+    events: imbl::Vector<Event>,
+    /// Whether events were dropped at [`MAX_EVENTS`]. A trace that silently
+    /// stops is one a reader can misread as complete.
+    truncated: bool,
+}
+
+impl<D> Traced<D> {
+    /// A value with no history yet.
+    pub fn new(value: D) -> Self {
+        Traced {
+            value,
+            events: imbl::Vector::new(),
+            truncated: false,
+        }
+    }
+
+    pub fn value(&self) -> &D {
+        &self.value
+    }
+
+    pub fn into_value(self) -> D {
+        self.value
+    }
+
+    pub fn events(&self) -> impl Iterator<Item = &Event> {
+        self.events.iter()
+    }
+
+    /// Whether the history is complete, or stopped at [`MAX_EVENTS`].
+    pub fn truncated(&self) -> bool {
+        self.truncated
+    }
+
+    /// Note something that happened to this value.
+    pub fn record(&self, loc: qed_ir::Loc, message: impl AsRef<str>) -> Self
+    where
+        D: Clone,
+    {
+        if self.events.len() >= MAX_EVENTS {
+            return Traced {
+                value: self.value.clone(),
+                events: self.events.clone(),
+                truncated: true,
+            };
+        }
+        let mut events = self.events.clone();
+        events.push_back(Event::new(loc, message));
+        Traced {
+            value: self.value.clone(),
+            events,
+            truncated: self.truncated,
+        }
+    }
+
+    /// Replace the value, keeping the history. What a transfer function does:
+    /// the story so far still applies to what the instruction computed from it.
+    pub fn with_value(&self, value: D) -> Self {
+        Traced {
+            value,
+            events: self.events.clone(),
+            truncated: self.truncated,
+        }
+    }
+}
+
+/// Equality is on the value alone. See the type docs: ordering by provenance
+/// would make a loop's states differ forever and the fixpoint never converge.
+impl<D: PartialEq> PartialEq for Traced<D> {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value
+    }
+}
+
+impl<D: Eq> Eq for Traced<D> {}
+
+impl<D: LatticeValue> LatticeValue for Traced<D> {
+    fn leq(&self, rhs: &Self) -> bool {
+        self.value.leq(&rhs.value)
+    }
+
+    fn join(&self, rhs: &Self) -> Self {
+        Traced {
+            value: self.value.join(&rhs.value),
+            ..shorter_story(self, rhs)
+        }
+    }
+
+    fn widen(prev: &Self, next: &Self, num_iters: u32) -> Self {
+        Traced {
+            value: D::widen(&prev.value, &next.value, num_iters),
+            ..shorter_story(prev, next)
+        }
+    }
+
+    fn narrow(prev: &Self, next: &Self) -> Self {
+        Traced {
+            value: D::narrow(&prev.value, &next.value),
+            ..shorter_story(prev, next)
+        }
+    }
+}
+
+/// The shorter of two histories, left on a tie.
+fn shorter_story<D: Clone>(left: &Traced<D>, right: &Traced<D>) -> Traced<D> {
+    let keep = if right.events.len() < left.events.len() {
+        right
+    } else {
+        left
+    };
+    Traced {
+        value: keep.value.clone(),
+        events: keep.events.clone(),
+        truncated: keep.truncated,
+    }
+}
+
+impl<D: AbstractDomain> AbstractDomain for Traced<D> {
+    fn bottom() -> Self {
+        Traced::new(D::bottom())
+    }
+
+    fn is_bottom(&self) -> bool {
+        self.value.is_bottom()
+    }
+}
+
+impl<D: HasTop> HasTop for Traced<D> {
+    fn top() -> Self {
+        Traced::new(D::top())
+    }
+}
+
+impl<D: fmt::Debug> fmt::Debug for Traced<D> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.value)?;
+        if self.events.is_empty() {
+            return Ok(());
+        }
+        // The story is what makes this type worth having, so the debug output
+        // that gets pasted into a bug report shows it.
+        write!(f, " ⟨")?;
+        for (index, event) in self.events.iter().enumerate() {
+            if index > 0 {
+                write!(f, " → ")?;
+            }
+            write!(f, "{}: {}", event.loc, event.message)?;
+        }
+        if self.truncated {
+            write!(f, " → …")?;
+        }
+        write!(f, "⟩")
+    }
+}

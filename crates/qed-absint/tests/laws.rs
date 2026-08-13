@@ -14,6 +14,7 @@ use qed_absint::HasTop;
 use qed_absint::domains::interval_set::IntervalSet;
 use qed_absint::domains::intervals::{Bound, Interval};
 use qed_absint::domains::scalar::ScalarValue;
+use qed_absint::Traced;
 use qed_ir::BinOp;
 use qed_absint::{
     AbstractDomain, BooleanAnd, BooleanOr, Disjuncts, FiniteSet, Flat, InvertedMap, InvertedSet,
@@ -182,6 +183,20 @@ fn interval_set() -> impl Strategy<Value = IntervalSet<16>> {
     })
 }
 
+/// Traced intervals, with histories of assorted lengths.
+///
+/// The point of running the law suite over this is that provenance must not
+/// disturb the ordering: `Traced<Interval>` has to satisfy exactly what
+/// `Interval` satisfies, or the wrapper has changed the lattice rather than
+/// annotated it.
+fn traced_interval() -> impl Strategy<Value = Traced<Interval>> {
+    (interval(), 0usize..3).prop_map(|(value, steps)| {
+        (0..steps).fold(Traced::new(value), |acc, step| {
+            acc.record(qed_ir::Loc::UNKNOWN, format!("step {step}"))
+        })
+    })
+}
+
 fn finite_set() -> impl Strategy<Value = FiniteSet<u8>> {
     prop::collection::vec(0u8..5, 0..4)
         .prop_map(|items| items.into_iter().fold(FiniteSet::empty(), |s, i| s.insert(i)))
@@ -235,6 +250,7 @@ fn disjuncts() -> impl Strategy<Value = Disjuncts<FiniteSet<u8>, 16>> {
 check_lattice_laws!(flat_lattice, Flat<i128>, flat());
 check_lattice_laws!(interval_lattice, Interval, interval());
 check_lattice_laws!(interval_set_lattice, IntervalSet<16>, interval_set());
+check_lattice_laws!(traced_lattice, Traced<Interval>, traced_interval());
 check_lattice_laws!(finite_set_lattice, FiniteSet<u8>, finite_set());
 check_lattice_laws!(inverted_set_lattice, InvertedSet<u8>, inverted_set());
 check_lattice_laws!(map_lattice, MapDomain<u8, Flat<i128>>, map_domain());
@@ -252,6 +268,7 @@ check_lattice_laws!(disjuncts_lattice, Disjuncts<FiniteSet<u8>, 16>, disjuncts()
 check_domain_laws!(flat_domain, Flat<i128>, flat());
 check_domain_laws!(interval_domain, Interval, interval());
 check_domain_laws!(interval_set_domain, IntervalSet<16>, interval_set());
+check_domain_laws!(traced_domain, Traced<Interval>, traced_interval());
 check_domain_laws!(finite_set_domain, FiniteSet<u8>, finite_set());
 check_domain_laws!(map_domain_bottom, MapDomain<u8, Flat<i128>>, map_domain());
 check_domain_laws!(pair_domain, Pair<Flat<i128>, FiniteSet<u8>>, pair());
@@ -542,5 +559,94 @@ mod at_the_value_bound {
             .join(&IntervalSet::constant(5))
             .join(&IntervalSet::constant(-5));
         assert!(!more.may_be(0), "the hole was merged away: {more:?}");
+    }
+}
+
+// -------------------------------------------------------------- provenance
+
+/// What `Traced` promises beyond the laws: the story survives, and the
+/// ordering does not notice it.
+mod provenance {
+    use super::*;
+    use qed_ir::Loc;
+
+    fn at(line: u32) -> Loc {
+        Loc::new(qed_ir::Symbol::from("a.c"), line, 1)
+    }
+
+    #[test]
+    fn a_value_remembers_what_happened_to_it() {
+        let traced = Traced::new(Interval::constant(0))
+            .record(at(3), "assigned zero here")
+            .record(at(7), "passed here");
+        let story: Vec<String> = traced
+            .events()
+            .map(|event| event.message.to_string())
+            .collect();
+        assert_eq!(story, vec!["assigned zero here", "passed here"]);
+        assert_eq!(traced.value(), &Interval::constant(0));
+    }
+
+    #[test]
+    fn two_histories_of_one_value_are_the_same_element() {
+        // The decision the wrapper turns on. Ordering by provenance would make
+        // a loop's states differ from the previous iteration's forever, and the
+        // fixpoint would never be reached — rule 8 would have bought a hang.
+        let left = Traced::new(Interval::constant(1)).record(at(1), "one way");
+        let right = Traced::new(Interval::constant(1))
+            .record(at(2), "another")
+            .record(at(3), "and another");
+        assert!(left.leq(&right) && right.leq(&left));
+        assert_eq!(left, right);
+    }
+
+    #[test]
+    fn a_join_keeps_the_shorter_story() {
+        let short = Traced::new(Interval::constant(1)).record(at(1), "short");
+        let long = Traced::new(Interval::constant(2))
+            .record(at(2), "long")
+            .record(at(3), "longer");
+        let joined = short.join(&long);
+        assert_eq!(joined.value(), &Interval::range(1, 2));
+        assert_eq!(joined.events().count(), 1);
+        // And the other order agrees, because "shorter" reads only the lengths.
+        assert_eq!(long.join(&short).events().count(), 1);
+    }
+
+    #[test]
+    fn a_story_that_stopped_says_so() {
+        // A trace that silently stops is one a reader can mistake for a
+        // complete account of how the value got here.
+        let mut traced = Traced::new(Interval::constant(0));
+        for step in 0..(qed_absint::combinators::MAX_EVENTS + 4) {
+            traced = traced.record(at(step as u32), format!("step {step}"));
+        }
+        assert_eq!(traced.events().count(), qed_absint::combinators::MAX_EVENTS);
+        assert!(traced.truncated());
+        assert!(format!("{traced:?}").contains('…'));
+    }
+
+    /// Provenance threaded through a real fixpoint, which is the claim rule 8
+    /// actually makes — not that the type composes, but that a value arriving
+    /// at a program point can still say where it came from.
+    #[test]
+    fn a_story_survives_a_loop() {
+        let mut state = Traced::new(Interval::range(0, 0)).record(at(1), "initialised here");
+        for step in 1..50 {
+            let next = state
+                .join(&Traced::new(Interval::range(0, step)).record(at(2), "incremented here"));
+            let widened = Traced::widen(&state, &next, step as u32);
+            if widened == state {
+                // Terminated *and* still knows where the value started.
+                assert_eq!(widened.value(), &Interval::at_least(0));
+                assert_eq!(
+                    widened.events().next().map(|e| e.message.to_string()),
+                    Some("initialised here".to_string())
+                );
+                return;
+            }
+            state = widened;
+        }
+        panic!("widening a traced value did not stabilize: {state:?}");
     }
 }
