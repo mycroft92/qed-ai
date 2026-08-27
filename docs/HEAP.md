@@ -1,0 +1,544 @@
+# The heap domain
+
+Build-order step 7, roadmap wave 1, and the critical path: `H → M3 → P → S → L`
+is essentially serial and five of the eight waves sit behind it.
+
+This document is a **design note, not a decision**. It states a representation,
+the reasons for each choice, and what each one gives up. Read it with the
+papers in [§10](#10-the-reading-in-the-order-this-plan-wants-it); the places it
+is most likely wrong are marked.
+
+---
+
+## 1. The posture: Pulse-X first
+
+The original wave plan built a heap domain and then, in wave 2, added
+preconditions on top to move `maybe-` findings from the callee that computes
+them to the caller that causes them. This note takes a different entry point:
+
+> **Build the heap as an under-approximating symbolic execution in the
+> incorrectness-logic style from the first commit, rather than as a sound
+> over-approximation that acquires a precondition mechanism later.**
+
+The consequence is the argument for it. In incorrectness separation logic the
+precondition is not a mechanism bolted onto the analysis — it is the *footprint*
+the execution accumulates as it runs. Every time execution dereferences
+something the current state has no edge for, it invents the edge and records it
+in the precondition. By the time the procedure exits, the precondition is
+finished. There is nothing left for a later wave to add.
+
+So the choice is not "incorrectness instead of preconditions". It is
+**preconditions in wave 1, obtained as a by-product, instead of in wave 2 as a
+summary-shape change.** That directly attacks the standing embarrassment
+recorded in the roadmap — `maybe-divide-by-zero` is complete for its class and
+shipped off, because `100 / n` for an unconstrained parameter `n` is reported at
+the division rather than at the caller passing zero.
+
+### What it costs
+
+Every wave-1 checker declares `Soundness::BoundedComplete`, not
+`Soundness::Sound`. The existing variant already says exactly the right thing —
+*"exhaustive up to some limit (disjunct count, unrolling depth), and silent
+beyond it"* — so no new vocabulary is needed, but the trade is real: the
+analysis stops claiming that silence means the property holds.
+
+That is the right trade for a bug-finder and the wrong one for a verifier, and
+QED already made this choice once. `Soundness` is per-checker precisely so both
+can coexist.
+
+### The thing people get wrong about incorrectness logic
+
+"True positive by construction" is a claim about the **post**: every state the
+analysis reaches is reachable by some real execution *of that procedure, from
+that precondition*. It is not a claim that the precondition itself occurs.
+
+A dereference of a parameter that some caller might pass null is a real bug in
+the procedure's own terms and a false positive in the program's terms if no
+caller ever does. This is the **latent versus manifest** distinction, and it is
+not optional garnish on the design — it is what the guarantee actually says.
+A latent finding is promoted to manifest only when a caller is found whose state
+satisfies the precondition. Findings that never get promoted are not reported by
+default.
+
+---
+
+## 2. The representation
+
+### 2.1 One namespace for addresses and values
+
+```rust
+/// An abstract value: a symbolic unknown. Also an abstract address.
+pub struct AbsVal(u32);
+```
+
+An `AbsVal` is a fresh symbolic variable — "some value we do not know". It is
+*also* how addresses are named, and the conflation is deliberate.
+
+The alternative is two newtypes, `AbsAddr` and `AbsVal`, with the type system
+enforcing which is which. It does not survive contact with C. A value loaded out
+of memory is routinely dereferenced again (`p->next->next`); a pointer stored
+into a struct is a value in one line and an address in the next. Two newtypes
+buy a conversion at every dereference and a coercion function that is total,
+which is a type distinction that does not distinguish anything.
+
+What names an address is **position**: an `AbsVal` on the left of an edge is
+being used as an address. Nothing else marks it.
+
+Interned as a `u32` per design rule 5. Allocation is per-procedure-analysis and
+monotonic; two runs over the same `Procdesc` must number identically, which
+rule 4 requires and which the summary cache depends on.
+
+### 2.2 The memory graph and its edge labels
+
+```rust
+pub enum Access {
+    /// `base.Struct.field` — from an address to the address of a field.
+    Field(TypeName, Fieldname),
+    /// `base[i]` — from an address to the address of an element.
+    Index(AbsVal),
+    /// `*base` — from an address to the value stored there.
+    Deref,
+}
+
+pub type Edges  = MapDomain<Access, AbsVal>;
+pub type Graph  = MapDomain<AbsVal, Edges>;
+```
+
+Three labels, matching CLAUDE.md's sketch and the three address-forming
+expressions the IR has (`Lfield`, `Lindex`, and a `Load` through a pointer).
+
+The uniform rule is worth stating once, because everything else follows from it:
+
+> **`Field` and `Index` edges go address → address. `Deref` edges go address →
+> contents.**
+
+So `x.f` is one `Field` edge from the address of `x` to the address of `x.f`,
+and reading it follows a second, `Deref` edge. This is why there is no separate
+"offset" concept and no mangled region names: `Lfield` stays symbolic in the IR
+(CLAUDE.md, Level 1) exactly so the graph can keep field identity as an edge
+label.
+
+Three notes on the labels:
+
+- **`Field` carries the `TypeName`, because `Exp::Lfield` does.** Dropping it
+  would merge `struct a { int x; }` and `struct b { int x; }` at the same
+  address, which is precisely the C idiom (a cast between layouts) where you
+  most want them separate.
+- **`Index(AbsVal)` is symbolic, not an integer.** Two indices name the same
+  element iff the path condition cannot separate them. For v1, resolve only when
+  both are known constants, and otherwise fall back to
+  `MapDomain::weak_update` — which already exists and does the right thing.
+- **`Deref` is an access, not a special case.** It keeps the graph one uniform
+  map, and it is what lets an unknown pointer be given contents lazily by
+  abduction (§5) instead of by a case in the transfer function.
+
+`MapDomain` is HAMT-backed via `imbl` (design rule 6). These maps are cloned per
+disjunct per instruction; a `BTreeMap` here is the standard way this gets slow.
+
+### 2.3 The stack
+
+```rust
+pub type Stack = MapDomain<Place, AbsVal>;   // Place = Temp(Ident) | Var(Pvar)
+```
+
+Reuse `scalar::Place` rather than inventing a key. The two cases are read
+differently and the IR says which is which:
+
+| | binds to | because |
+|---|---|---|
+| `Var(p)` | the **address** of `p` | `Exp::Lvar(p)` denotes an address |
+| `Temp(i)` | the **value** in `i` | `Exp::Var(i)` denotes an SSA value |
+
+Evaluation is then three lines: `Lvar(p)` is `stack[Var(p)]`, `Var(i)` is
+`stack[Temp(i)]`, `Lfield(b, tn, f)` is `graph[eval(b)][Field(tn, f)]`, and
+`Load { exp }` is `graph[eval(exp)][Deref]`.
+
+**This is what kills the escape pre-pass.** `domains/scalar.rs` does not track
+any variable whose address is ever taken, and says plainly that this is not an
+optimization — it is what makes the scalar domains sound with no alias analysis
+at all. The heap graph *is* the alias analysis, so `int x; int *p = &x; *p = 1;`
+becomes answerable for the first time. That is also the first test to write
+(§8), because it is a one-line demonstration that the new domain buys something
+the old one structurally could not.
+
+### 2.4 The path condition
+
+```rust
+pub type PathCond<V> = InvertedMap<AbsVal, V>;    // V: ScalarValue
+```
+
+Reuse, not new work: instantiate the existing `ScalarValue` trait over `AbsVal`
+keys instead of `Place` keys, with `IntervalSet<VALUE_BOUND>` as the value.
+
+This is a larger win than it looks. `IntervalSet` was built so that `x != 0` is
+representable as `[-∞,-1] ∪ [1,+∞]` rather than collapsing to ⊤ — and
+"is this pointer possibly zero" is the entire null-dereference question. The
+domain that made `divide-by-zero` work is the same domain that makes
+`null-dereference` work, at zero additional cost.
+
+`ScalarAnalysis` itself is not reusable — it is a transfer function keyed on
+`Place`, with the escape pre-pass baked in. Only the `ScalarValue` trait and its
+implementations transfer. Making `ScalarEnv` generic over its key is a small
+refactor that would let more of it be shared; worth doing if it stays small, not
+worth contorting for.
+
+**Design rule 4 applies here and is the constraint to keep in view.** A solver
+may eventually decide feasibility at `prune`, but `leq` and `join` run per node
+per iteration and must stay cheap. Canonical representation inside the loop,
+solver outside it.
+
+### 2.5 Attributes, and the lattice they form
+
+This is the part most easily got wrong, so it is stated in full.
+
+```rust
+pub enum AttrKey { Invalid, Allocated, Uninitialized, MustBeValid, Closed, /* … */ }
+
+pub enum Attr {
+    /// Dereferencing this is a bug. The reason is what makes the finding
+    /// readable: freed here, went out of scope here, is the constant null.
+    Invalid(Traced<Flat<InvalidReason>>),
+    /// Fresh storage, not yet released. Carries what kind, so `memory-leak`
+    /// and `resource-leak` are one mechanism.
+    Allocated(Traced<Flat<AllocKind>>),
+    Uninitialized(Traced<()>),
+    /// An obligation, not a fact. See below.
+    MustBeValid(Traced<()>),
+}
+
+pub type Attrs    = InvertedMap<AttrKey, Attr>;   // missing key = nothing known
+pub type AttrMap  = InvertedMap<AbsVal, Attrs>;
+```
+
+**Reverse inclusion, i.e. a must-reading.** An attribute records something that
+*definitely* holds. Joining two paths must keep only what both agree on, so
+`join` is intersection and the empty attribute set is the greatest element —
+which is what `InvertedMap` means. A may-reading would let one path's `Invalid`
+contaminate a path where the pointer is fine, and every leak checker built on it
+would report on the branch that frees nothing.
+
+**Keyed by discriminant, not a plain set — and this is the trap.** The obvious
+encoding is `InvertedSet<Attr>`. It is wrong: `Invalid(freed at L1)` and
+`Invalid(freed at L2)` are distinct set elements, so intersecting them yields
+*neither*, and a pointer freed on both paths joins to "not invalid". Keying on
+the discriminant and making the payload its own lattice gives the right answer —
+`Flat<InvalidReason>` joins two different free sites to `Flat::Top`, which reads
+as **"invalid, reason unknown"** rather than "valid". Weaker, and true.
+
+**`MustBeValid` is an obligation, and lives in a different heap.** It is not a
+fact about the current state; it is a demand on the caller. It is written into
+the *precondition's* attribute map by abduction (§5), never into the post. The
+type is the same in both maps; the reading comes from which map it is in. That
+uniformity is what lets summary application be a single graph operation instead
+of two.
+
+### 2.6 Traces
+
+Design rule 8, and the wrapper already exists. The granularity decision:
+
+> **Traces attach to attributes, not to values.**
+
+"Allocated here", "freed here", "assigned null here" are the events a report
+needs. A trace on the `AbsVal` itself would accumulate every arithmetic step it
+passed through, hit `MAX_EVENTS` on real code, and truncate away the two events
+that mattered.
+
+One interaction to know about: `Traced::leq` and `PartialEq` deliberately ignore
+events, so two states differing only in provenance are the same lattice element,
+and subsumption may discard the state with the better trace. Under
+drop-not-join exploration (§4) this bites less than it would under joining, but
+it is a real effect and `qed-absint`'s own docs call it out.
+
+---
+
+## 3. The state, assembled
+
+```rust
+pub struct HeapState<V: ScalarValue> {
+    stack: Stack,
+    graph: Graph,
+    attrs: AttrMap,
+    path:  PathCond<V>,
+}
+
+/// `Lifted` supplies the bottom. Neither `InvertedMap` has one, which is the
+/// same reason both scalar domains are built this way.
+pub type Heap<V> = Lifted<HeapState<V>>;
+```
+
+`HeapState` implements `LatticeValue` and not `AbstractDomain`, following the
+established pattern in this crate.
+
+**`leq` is the expensive one, and it is not structural equality.** Two states
+can be identical up to a renaming of their `AbsVal`s, so the honest check is a
+bisimulation: does there exist a substitution making one graph a sub-graph of
+the other, consistent with the attributes and the path condition? Pulse does an
+isomorphism check here and it is a known cost centre.
+
+Recommendation: start with **canonical numbering** — number `AbsVal`s in a
+deterministic traversal order from the stack roots, then compare structurally.
+It is cheap, it is deterministic (rule 4), and it is *incomplete*: it will call
+some equal states unequal, which costs iterations and never correctness. Upgrade
+to a real isomorphism check only if the benchmark corpora say to.
+
+`join` is the harder question, and §4 argues it is mostly not needed.
+
+---
+
+## 4. The strategy layer: why this is not a `Disjuncts`
+
+`combinators::Disjuncts<D, MAX>` keeps alternatives apart and, at the bound,
+**joins** the excess. Its documentation states the reason and, unusually, also
+states the road not taken:
+
+> *Dropping breaks `a ⊑ a ⊔ b`, so the result would not be a lattice at all,
+> and the engine's termination and soundness both rest on that law.
+> Under-approximate exploration is a different execution strategy rather than a
+> different domain, and belongs at a layer where it can say so.*
+
+Pulse-X drops. So this note is that layer arriving, and the existing combinator
+should be left exactly as it is.
+
+**The proposal: a second engine, `explore.rs`, sibling to `fixpoint.rs`.**
+
+| | `fixpoint.rs` | `explore.rs` |
+|---|---|---|
+| iteration | WTO, widening at component heads | bounded unrolling, no widening |
+| at the bound | join the excess | **drop** the excess |
+| terminates because | widening on a finite-height lattice | both budgets are finite |
+| yields | invariant map, `NodeId → (pre, post)` | a set of (pre, post) pairs at exit |
+| soundness | over-approximate | under-approximate |
+
+This is not a small addition, and it should be justified rather than assumed.
+The justification is that the alternative is worse in a specific way: keeping
+the heap inside `Disjuncts` means that at saturation the states are *joined*,
+and a joined heap state is exactly where "every state here is reachable" stops
+being true. The guarantee would hold on small procedures and quietly fail on
+large ones, which is the failure mode that is hardest to notice and worst to
+ship.
+
+**A consequence worth welcoming: `join` on `HeapState` may not be needed at
+all.** If the exploration engine never merges, the only remaining caller is the
+driver's recursion fixpoint for non-trivial SCCs — and the `Checker` contract
+already lets a checker whose summary is not a domain opt out and treat recursive
+calls as unknown. Joining two memory graphs is genuinely hard and Infer avoided
+it for years. **Do not implement `join` speculatively.** Implement `leq`, run
+without a `join`, and let the first thing that actually needs one say what it
+needs. An unexecuted path through the code is not evidence of anything —
+`qed-absint/bug_summaries/002` was written about exactly that.
+
+---
+
+## 5. The summary, and why wave 2 folds into wave 1
+
+```rust
+pub struct HeapSummary<V: ScalarValue> {
+    /// Bounded. Each is one way the procedure can run.
+    disjuncts: SmallVec<[Spec<V>; 4]>,
+    /// Whether the bound was hit, so a reader knows this is partial.
+    truncated: bool,
+}
+
+pub struct Spec<V: ScalarValue> {
+    pre:  HeapState<V>,
+    post: HeapState<V>,
+    outcome: Outcome,
+}
+
+pub enum Outcome {
+    Ok,
+    /// A bug on this path. Latent until a caller is found that satisfies
+    /// `pre`; manifest once one is.
+    Error { issue: IssueType, at: Loc },
+    /// The procedure does not return on this path.
+    ExitProgram,
+}
+```
+
+### Abduction, in one paragraph
+
+Execution proceeds over the post-state. When it needs an edge that is not there
+— dereferencing a parameter, reading a field of something the caller passed —
+it does two things: adds the edge to the current state so execution can
+continue, and adds the *same* edge to the precondition, recording what the
+caller must have supplied. When it dereferences a value with no `Allocated` or
+`Invalid` attribute, it writes `MustBeValid` into the precondition's attribute
+map. That is the whole mechanism. The precondition is finished when the
+procedure exits.
+
+This is why **P is not a separate wave under this plan**. The roadmap's wave 2
+described preconditions as "a summary-shape change rather than a new analysis";
+under ISL it is not even that, because the shape above is the only summary shape
+the heap ever has.
+
+Applying a summary at a call site is then the frame rule: find a substitution
+matching `pre` against the caller's state, fail (drop the disjunct) if none
+exists, and otherwise replace the matched portion with `post` and leave the rest
+untouched. Reasoning about the callee without knowing the caller's heap is the
+one idea the whole compositional line rests on, and it is why this scales.
+
+### Where `topl` goes
+
+Roadmap wave 2 also carried `topl` (typestate over user-supplied automata).
+It does not fold in, and should stay a separate item: it needs
+checker-declared options, the same infrastructure wave 0.5's
+`annotation-reachability` is waiting on.
+
+---
+
+## 6. Budgets, determinism, and what a finding must say
+
+Three budgets, all in deterministic units per rule 4 — never wall-clock, because
+a wall-clock bound makes the same input produce different findings on a loaded
+CI runner, which breaks the checked-in baselines and a summary cache explicitly
+designed to move between machines.
+
+| Budget | Unit | Reuse |
+|---|---|---|
+| paths per program point | disjunct count | `Effort` — 10 / 100 / 1000 |
+| loop unrolling | iterations | new |
+| pre/post pairs per summary | disjunct count | new, smaller than the above |
+
+**Every budget that is hit must reach the finding.** `Approximation` has no
+variant for this today, and the closest ones say something else:
+`WidenedLoop` and `NonConvergent` are over-approximation artifacts, and this
+engine does neither. Add one:
+
+```rust
+/// The bounded search gave up: disjuncts dropped, or a loop unrolled to its
+/// limit. Findings past this point are still real; the *absence* of findings
+/// no longer means anything.
+SearchTruncated { budget: &'static str, at: Loc },
+```
+
+`Disjuncts::saturated()` already exists and its documentation anticipates
+exactly this — *"worth reporting on a finding: past the bound this is an
+ordinary single-state analysis again, and a reader deserves to know which they
+are looking at."*
+
+---
+
+## 7. What this gives up
+
+Stated now, so that none of it is a surprise later, and so a reader of a finding
+knows the shape of what is missing.
+
+- **Unions and type punning.** Keying `Field` on `(TypeName, Fieldname)` means
+  writing through one union member and reading another is not modelled. This is
+  the central subject of Miné (LCTES 2006) and is the strongest reason to read
+  that paper before committing. A byte-offset overlay is the known fix and is
+  substantially more machinery; deferring it is a real choice with a real cost.
+- **Pointer arithmetic beyond `Lindex`.** `p + 1` where `p` is a `char *` walking
+  a struct is invisible.
+- **Arrays are element-wise or nothing.** No summarized "all elements" node in
+  v1. Symbolic bounds are wave 3 (**S**), and `array-bounds` stays static-length
+  until then.
+- **Silence proves nothing.** The headline cost of the posture, and the reason
+  every wave-1 checker carries `BoundedComplete`.
+- **Recursion.** With no `join` on `HeapState` (§4), non-trivial SCCs are
+  treated as unknown calls. Acceptable at first, and a real precision hole on
+  recursive data-structure code — which is much of what the corpora contain.
+- **Exception edges.** Still wrong, still `#[ignore]`d, still wave 4. Nothing
+  here fixes them, and nothing here should try:
+  `qed-absint/bug_summaries/002` records why `pre ⊔ post` is not the patch.
+
+---
+
+## 8. Build order, with the test that closes each step
+
+Each step ends at something runnable. Tests are hand-authored textual IR, per
+CLAUDE.md's testing rules — compiling C to test a domain is an integration test.
+
+1. **Graph, stack, attributes, no calls.** `Load`/`Store`/`Lvar`/`Lfield`/
+   `Lindex` only.
+   *Closes when* `int x; int *p = &x; *p = 1; return x;` yields 1. The scalar
+   domain cannot answer this at all, because its escape pre-pass drops `x`.
+2. **`explore.rs`** — bounded exploration, drop at the budget, no summaries.
+   *Closes when* a two-branch procedure keeps both states apart and the budget
+   test shows states being dropped rather than joined.
+3. **Attributes plus the tier-3 intrinsics** `__qed_alloc` / `__qed_free`.
+   *Closes when* `use-after-free` fires intraprocedurally, with a trace reading
+   *allocated here → freed here → used here*. **First new defect class.**
+4. **Abduction and `HeapSummary`.** *Closes when* the same bug is found with the
+   `free` and the use in different procedures, and the finding is labelled
+   latent or manifest.
+5. **The rest of wave 1**, in dependency order: `null-dereference` rebuilt
+   (`MustBeValid` + `path.may_be(0)`), then `memory-leak` (an `Allocated`
+   address unreachable from the stack at exit), `resource-leak` (the same
+   mechanism, different `AllocKind`), `stack-address-escape` (needs the pre/post
+   pair), `constant-address-dereference`, and `uninitialized` extended to fields.
+6. **Baselines over `benchmarks/`, read by a person.** The roadmap's definition
+   of a wave being done, and the only thing that turns any precision claim here
+   into a measurement.
+
+Step 3 is the first point where the whole thing is worth having. Steps 1 and 2
+should be judged on whether they get there, not on their own elegance.
+
+### Where the code goes
+
+```
+crates/qed-absint/src/domains/heap/{mod,absval,graph,attrs,summary}.rs
+crates/qed-absint/src/explore.rs        sibling of fixpoint.rs
+crates/qed-checkers/src/{use_after_free,memory_leak,resource_leak,…}.rs
+models/libc.qed                          new; malloc, free, fopen, fclose
+```
+
+Model *loading* is built — tiers 1 and 2, with `crates/qed-cli/tests/model_loading.rs`
+pinning precedence — but there is no `models/` tree and no intrinsics yet.
+`docs/MODELS.md` says tier 3 waits deliberately,
+so that `__qed_alloc`'s signature is a claim the heap domain actually makes
+rather than a guess — step 3 is where that debt comes due, and the four
+intrinsic names above are still a sketch, not a commitment.
+
+---
+
+## 9. Consequences for the roadmap
+
+If this note is accepted, three rows move, and `docs/ROADMAP.md` §6 asks that
+the reason be recorded rather than quietly edited in.
+
+1. **Preconditions (P) move from wave 2 into wave 1**, as a by-product of
+   abduction rather than a mechanism of their own (§5).
+2. **Wave 2 shrinks to `topl`**, which is waiting on checker options — the same
+   dependency as wave 0.5 — and might reasonably merge with it.
+3. **The latent/manifest split arrives in wave 1**, which is what makes
+   `maybe-divide-by-zero` and `maybe-array-bounds` candidates for
+   `default_on: true`. Those are the roadmap's own standing example of a checker
+   that is complete for its class and switched off.
+
+Not to be edited in advance: the roadmap is a ledger, and rows move when the
+work lands.
+
+---
+
+## 10. The reading, in the order this plan wants it
+
+`docs/READING_LIST.md` orders the heap section for a *sound* heap domain, with
+the pointer-analysis survey first and recency abstraction close behind. This
+plan changes that order, and one entry can be deferred outright.
+
+| | | why here |
+|---|---|---|
+| 1 | **Smaragdakis & Balatsouras**, *Pointer Analysis* (FnTPL 2015) | Skim, for vocabulary and to decline Andersen and Steensgaard **deliberately**. Both are whole-program points-to; this is compositional symbolic execution. Knowing why you are not building them is worth an afternoon, not a week. |
+| 2 | **Reynolds**, *Separation Logic* (LICS 2002) | The assertions. |
+| 3 | **O'Hearn, Reynolds & Yang**, *Local Reasoning…* (CSL 2001) | The frame rule — the one idea that makes §5's summary application legal. |
+| 4 | **Berdine, Calcagno & O'Hearn**, *Symbolic Execution with Separation Logic* (APLAS 2005) | The algorithm rather than the logic. Closest to what §4's engine does. |
+| 5 | **Calcagno, Distefano, O'Hearn & Yang**, *Bi-abduction* (POPL 2009 / JACM 2011) | Abduction, before the incorrectness papers, because they are stated against it. |
+| 6 | **O'Hearn**, *Incorrectness Logic* (POPL 2020) | The guarantee, and its exact scope. |
+| 7 | **Raad et al.**, *Incorrectness Separation Logic* (CAV 2020) | Where the `Invalid` attribute gets its formal meaning — a negative heap assertion, not an absence. Read §2.5 of this document alongside it. |
+| 8 | **Le et al.**, *Finding Real Bugs in Big Programs with Incorrectness Logic* (OOPSLA 2022) | Pulse-X. What all of it looks like when it ships, including the budgets. |
+| 9 | **Miné**, *Field-sensitive value analysis of embedded C…* (LCTES 2006) | Read **before committing to §2.2**. It is the case for a byte-offset overlay, and §7's first bullet is what declining it costs. |
+
+**Deferred: Balakrishnan & Reps, *Recency-Abstraction* (SAS 2006).** The reading
+list places it early, and under a sound design it belongs there — it is how
+per-address attributes get strong updates instead of going immediately to ⊤.
+Under-approximation gets strong updates a different way: every allocation
+produces a *fresh* `AbsVal` and nothing is ever summarized, so every cell is a
+singleton and every update is strong. That equivalence is worth understanding —
+it is the deepest connection between the posture in §1 and the representation in
+§2 — but it can be read when a sound variant is wanted, not before.
+
+Also worth knowing while reading: **`docs/READING_LIST.md` § MOD/REF** is
+already marked as subsumed by this domain. A heap summary is a pair of states;
+the addresses reachable in the pre *are* REF, and those whose contents differ
+between pre and post *are* MOD. There is nothing separate to build.

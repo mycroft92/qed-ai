@@ -23,6 +23,10 @@ These companion documents go deeper:
   program.
 - [`docs/FIXPOINT.md`](docs/FIXPOINT.md) — the iteration engine: weak
   topological ordering, component stabilization, widening and narrowing.
+- [`docs/HEAP.md`](docs/HEAP.md) — the heap domain as proposed: abstract
+  addresses, edge labels, the attribute lattice, and why an under-approximating
+  engine sits beside the fixpoint rather than inside it. A design note, not yet
+  a decision.
 - [`docs/CLI.md`](docs/CLI.md) — the command surface, the build spec, and how
   checkers declare their own options.
 - [`docs/DRIVER.md`](docs/DRIVER.md) — the call graph, SCC condensation, wave
