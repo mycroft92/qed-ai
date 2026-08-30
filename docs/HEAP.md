@@ -100,9 +100,13 @@ pub enum Access {
     Deref,
 }
 
-pub type Edges  = MapDomain<Access, AbsVal>;
-pub type Graph  = MapDomain<AbsVal, Edges>;
+pub type Edges  = imbl::HashMap<Access, AbsVal>;   // corrected; see §11
+pub type Graph  = imbl::HashMap<AbsVal, Edges>;
 ```
+
+*(This document first wrote these as `MapDomain`s. They cannot be: a
+`MapDomain`'s value must be a `LatticeValue`, and there is no join of two
+addresses. §11 has the argument.)*
 
 Three labels, matching CLAUDE.md's sketch and the three address-forming
 expressions the IR has (`Lfield`, `Lindex`, and a `Load` through a pointer).
@@ -206,9 +210,16 @@ pub enum Attr {
     MustBeValid(Traced<()>),
 }
 
-pub type Attrs    = InvertedMap<AttrKey, Attr>;   // missing key = nothing known
-pub type AttrMap  = InvertedMap<AbsVal, Attrs>;
+pub type Attrs    = imbl::HashMap<AttrKey, Attr>;  // corrected; see §11
+pub type AttrMap  = imbl::HashMap<AbsVal, Attrs>;
 ```
+
+*(Also first written as `InvertedMap`s, and wrong for the same reason: `Attr`
+is a sum type whose arms carry unrelated payloads, so a **total** `join` on it
+would have to invent an answer for a cross-arm case that keying by discriminant
+exists precisely to prevent. The reverse-inclusion reading below is still the
+right one — it is the reading the merge will implement when something needs a
+merge.)*
 
 **Reverse inclusion, i.e. a must-reading.** An attribute records something that
 *definitely* holds. Joining two paths must keep only what both agree on, so
@@ -268,6 +279,13 @@ pub type Heap<V> = Lifted<HeapState<V>>;
 
 `HeapState` implements `LatticeValue` and not `AbstractDomain`, following the
 established pattern in this crate.
+
+> **Superseded by §4 of this document, and by the implementation.** A
+> `LatticeValue` impl requires a `join`, which §4 goes on to argue should not be
+> written until something needs one. `HeapState` therefore implements neither
+> trait: `leq` is an inherent method, a refuted path is `None` out of
+> `exec_instr`, and with no bottom to lift to, `Lifted` is not needed either.
+> See §11.
 
 **`leq` is the expensive one, and it is not structural equality.** Two states
 can be identical up to a renaming of their `AbsVal`s, so the honest check is a
@@ -453,6 +471,12 @@ CLAUDE.md's testing rules — compiling C to test a domain is an integration tes
    `Lindex` only.
    *Closes when* `int x; int *p = &x; *p = 1; return x;` yields 1. The scalar
    domain cannot answer this at all, because its escape pre-pass drops `x`.
+   ***Done.*** `crates/qed-absint/src/domains/heap/`, with
+   `tests/heap.rs::a_store_through_a_pointer_reaches_the_variable` asserting
+   both halves — the answer, and constant propagation's ⊤ beside it. `Prune`
+   came along with it, because the path condition is not worth having without
+   it and it is what shows the `LoadLinks` set of `domains::scalar` becoming
+   unnecessary. See §11 for where the implementation corrected this document.
 2. **`explore.rs`** — bounded exploration, drop at the budget, no summaries.
    *Closes when* a two-branch procedure keeps both states apart and the budget
    test shows states being dropped rather than joined.
@@ -542,3 +566,57 @@ Also worth knowing while reading: **`docs/READING_LIST.md` § MOD/REF** is
 already marked as subsumed by this domain. A heap summary is a pair of states;
 the addresses reachable in the pre *are* REF, and those whose contents differ
 between pre and post *are* MOD. There is nothing separate to build.
+
+---
+
+## 11. Corrections from the implementation
+
+This document is a proposal, and §8 step 1 is the first of it to be built. What
+building it changed, recorded here rather than edited in silently.
+
+**1. The graph and the attribute maps are not lattice combinators.**
+
+`MapDomain<K, V>` and `InvertedMap<K, V>` both require `V: LatticeValue`, and
+neither an `AbsVal` nor an `Attr` is one. There is no join of two addresses, and
+`Attr` is a sum type whose arms carry unrelated payloads, so a *total* join
+would have to answer the cross-arm case that keying by discriminant exists to
+prevent.
+
+Three ways out, and the reason for the one taken:
+
+| | |
+|---|---|
+| implement `LatticeValue for AbsVal` | Either a `panic!` the law tests would find, or an equality-only order that claims to be a lattice and is not. |
+| `MapDomain<Access, Flat<AbsVal>>` | Honest, and buys a join §4 has decided not to have — at the cost of unwrapping a `Flat` at every dereference in the analysis. |
+| **a plain `imbl` map** | Taken. HAMT-backed as rule 6 requires, and the ordering these need lives in `HeapState::leq`, which could not be pointwise in any case because it has to work up to a renaming of abstract values. |
+
+Nothing about the *readings* in §2.2 and §2.5 changes. The graph is still
+ordered by inclusion and the attribute map still by reverse inclusion; those are
+statements about what `leq` does, and `leq` is written by hand.
+
+**2. `HeapState` implements no lattice trait at all, and `Lifted` is unused.**
+
+§3 and §4 disagreed, and §4 is right: `LatticeValue` requires `join`. The
+resulting interface is stated at the top of `domains/heap/mod.rs`.
+
+**3. `Flat<InvalidReason>` is kept, and `Traced<()>` needed a decision.**
+
+The `Flat` payload survives, because it is a representation choice rather than a
+speculative algorithm and it is what lets `Attr::leq` order "invalid, because it
+was freed here" below "invalid, reason unknown". `Traced<()>` does not implement
+`LatticeValue`, because `()` does not; rather than add a one-point lattice with
+no other use, `Attr::leq` answers `true` for two `Uninitialized`s directly —
+there is one inhabitant and nothing to be more specific about.
+
+**4. `Allocated` and `MustBeValid` are absent, not declared-and-unwritten.**
+
+Steps 3 and 4 add them along with the code that produces them. A variant nothing
+writes is the same bet `bug_summaries/002` lost.
+
+**5. What step 1 does *not* model, and what depends on it.**
+
+A `Call` binds a fresh unconstrained value to its return temporary and does
+nothing to memory. That is not a conservative approximation, it is no model at
+all — steps 3 and 4 supply one, first for the allocation intrinsics and then for
+arbitrary procedures via a summary. Until then **no checker should be wired to
+this domain**, and none is.

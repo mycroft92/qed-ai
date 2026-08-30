@@ -8,6 +8,12 @@
 //!
 //! **Add a new domain to these lists the day it is written.** Discovering a
 //! broken `widen` from a hung fixpoint costs an afternoon; this costs a line.
+//!
+//! One domain is deliberately absent, so that its absence is not read as an
+//! oversight: `domains::heap` implements no lattice trait at all. It is an
+//! under-approximating symbolic state whose exploration drops alternatives
+//! rather than merging them, so it has a `leq` and no `join` — see
+//! `docs/HEAP.md` §4, and `tests/heap.rs` for what is checked instead.
 
 use proptest::prelude::*;
 use qed_absint::HasTop;

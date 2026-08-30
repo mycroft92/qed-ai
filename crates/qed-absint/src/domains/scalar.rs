@@ -35,7 +35,12 @@ use std::collections::HashSet;
 use std::marker::PhantomData;
 
 /// Something a scalar value can live in.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+///
+/// `Ord` is derived because the heap domain's canonical numbering walks the
+/// stack roots in a fixed order, and rule 4 wants that order to be the same on
+/// every machine. It orders by interning index, which is a within-run identity
+/// and nothing more.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub enum Place {
     /// An SSA temporary.
     Temp(Ident),
@@ -397,14 +402,15 @@ fn kill_links(links: &LoadLinks, pvar: Pvar) -> LoadLinks {
     doomed.iter().fold(links.clone(), |acc, link| acc.remove(link))
 }
 
-fn int_width(ty: Ty) -> Option<u16> {
+pub(crate) fn int_width(ty: Ty) -> Option<u16> {
     match ty.kind() {
         TyKind::Int(int) => Some(int.bits),
         _ => None,
     }
 }
 
-fn negate(op: BinOp) -> Option<BinOp> {
+/// The comparison that holds exactly when `op` does not.
+pub(crate) fn negate(op: BinOp) -> Option<BinOp> {
     Some(match op {
         BinOp::Eq => BinOp::Ne,
         BinOp::Ne => BinOp::Eq,
@@ -417,7 +423,7 @@ fn negate(op: BinOp) -> Option<BinOp> {
 }
 
 /// `a op b` rewritten as `b op' a`.
-fn flip(op: BinOp) -> Option<BinOp> {
+pub(crate) fn flip(op: BinOp) -> Option<BinOp> {
     Some(match op {
         BinOp::Eq => BinOp::Eq,
         BinOp::Ne => BinOp::Ne,
@@ -429,7 +435,9 @@ fn flip(op: BinOp) -> Option<BinOp> {
     })
 }
 
-fn evaluate(op: BinOp, a: i128, b: i128) -> bool {
+/// Decide `a op b` on two literals. `true` for anything that is not a
+/// comparison, since there is nothing to refute.
+pub(crate) fn evaluate(op: BinOp, a: i128, b: i128) -> bool {
     match op {
         BinOp::Eq => a == b,
         BinOp::Ne => a != b,
