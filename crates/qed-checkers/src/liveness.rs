@@ -281,7 +281,7 @@ impl<C> LivenessTransfer<C> {
 
     fn generate(&self, live: FiniteSet<Pvar>, exp: &Exp) -> FiniteSet<Pvar> {
         let mut live = live;
-        for pvar in variables_in(exp) {
+        for pvar in exp.pvars() {
             live = live.insert(pvar);
         }
         live
@@ -392,9 +392,7 @@ fn all_variables(proc: &Procdesc) -> HashSet<Pvar> {
     let mut out = HashSet::new();
     for node in proc.nodes() {
         for instr in &node.instrs {
-            for_each_exp(instr, &mut |exp| {
-                out.extend(variables_in(exp));
-            });
+            instr.visit_exps(&mut |exp| out.extend(exp.pvars()));
             if let Instr::Metadata { md, .. } = instr {
                 match md {
                     Metadata::VariableLifetimeBegins { pvar, .. }
@@ -426,66 +424,4 @@ fn declaration_sites(proc: &Procdesc) -> HashMap<Pvar, Loc> {
         }
     }
     out
-}
-
-/// Every program variable appearing in an expression.
-fn variables_in(exp: &Exp) -> Vec<Pvar> {
-    let mut out = Vec::new();
-    walk_exp(exp, &mut |e| {
-        if let Exp::Lvar(pvar) = e {
-            out.push(*pvar);
-        }
-    });
-    out
-}
-
-fn walk_exp(exp: &Exp, f: &mut impl FnMut(&Exp)) {
-    f(exp);
-    match exp {
-        Exp::UnOp(_, arg) => walk_exp(arg, f),
-        Exp::BinOp(_, lhs, rhs) => {
-            walk_exp(lhs, f);
-            walk_exp(rhs, f);
-        }
-        Exp::Cast(_, inner) => walk_exp(inner, f),
-        Exp::Lfield(base, _, _) => walk_exp(base, f),
-        Exp::Lindex(base, index) => {
-            walk_exp(base, f);
-            walk_exp(index, f);
-        }
-        Exp::Sizeof {
-            dynamic_len: Some(len),
-            ..
-        } => walk_exp(len, f),
-        Exp::Exn(inner) => walk_exp(inner, f),
-        Exp::Closure { captured, .. } => {
-            for capture in captured {
-                walk_exp(&capture.exp, f);
-            }
-        }
-        Exp::Var(_)
-        | Exp::Const(_)
-        | Exp::Lvar(_)
-        | Exp::Sizeof {
-            dynamic_len: None, ..
-        } => {}
-    }
-}
-
-fn for_each_exp(instr: &Instr, f: &mut impl FnMut(&Exp)) {
-    match instr {
-        Instr::Load { exp, .. } => f(exp),
-        Instr::Store { lhs, rhs, .. } => {
-            f(lhs);
-            f(rhs);
-        }
-        Instr::Prune { cond, .. } => f(cond),
-        Instr::Call { callee, args, .. } => {
-            f(callee);
-            for (arg, _) in args {
-                f(arg);
-            }
-        }
-        Instr::Metadata { .. } => {}
-    }
 }

@@ -399,6 +399,38 @@ labels, `TransferFunctions::exec_edge` defaults to the identity and almost no
 checker overrides it. Refuting a path is `exec_instr` returning bottom, which
 the engine already handles by short-circuiting the rest of the block.
 
+### Traversal belongs here, not in each consumer
+
+The IR ships the walks over its own shape, and every consumer imports them
+rather than matching on the variants:
+
+| | |
+|---|---|
+| `Exp::visit` | this expression and every sub-expression, outermost first |
+| `Exp::pvars`, `Exp::idents` | the variables and temporaries an expression names |
+| `Exp::addressed_pvar` | the variable an address expression denotes, peeling `Lfield`/`Lindex`/`Cast` |
+| `Instr::visit_exps`, `Terminator::visit_exps` | the operands held directly |
+| `Instr::visit_subexps`, `Terminator::visit_subexps` | those, composed with `Exp::visit` |
+
+This is not tidiness. A hand-written match over `Exp` or `Terminator` is correct
+on the day it is written and silently wrong after the next variant is added,
+because adding a variant to an enum a consumer matches with a `_ =>` arm
+produces no error anywhere. Six copies of the terminator walk existed across
+five crates; two of them omitted jump arguments, and nothing failed — the one
+fixture with node parameters is valid, so a validator skipping its arguments
+still reported nothing and still passed.
+
+The rule that follows: **a `match` on `Exp` or `Terminator` outside `qed-ir`
+should be selecting one variant it cares about, not enumerating them all.** If
+it enumerates, the traversal it wants belongs here.
+
+*What deliberately stays outside.* `qed-summaries`' content hashing walks
+terminators itself, because it interleaves jump *targets* with their arguments
+and rewriting it would change every hash and invalidate the cache. Anchoring a
+finding to a node's terminator is `qed-report::node_anchor`, not a `Node`
+method: choosing a fallback location is a reporting judgement, and design rule 1
+keeps those out of `qed-ir`.
+
 ---
 
 ## 10. Compared with the alternatives

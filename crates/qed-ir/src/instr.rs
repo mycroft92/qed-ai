@@ -147,6 +147,19 @@ impl Instr {
         }
     }
 
+    /// Apply `f` to every expression and **sub-expression** this instruction
+    /// contains.
+    ///
+    /// [`visit_exps`](Self::visit_exps) reaches only the operands an
+    /// instruction holds directly; this composes it with
+    /// [`Exp::visit`](crate::Exp::visit) to reach the whole tree. Checkers
+    /// looking for a construct that can nest — a division, an index, a field —
+    /// want this one, and re-deriving it is how three of them ended up with
+    /// three slightly different recursions.
+    pub fn visit_subexps(&self, f: &mut impl FnMut(&Exp)) {
+        self.visit_exps(&mut |exp| exp.visit(&mut *f));
+    }
+
     /// Apply `f` to every expression this instruction contains, in evaluation
     /// order.
     pub fn visit_exps(&self, f: &mut impl FnMut(&Exp)) {

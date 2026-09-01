@@ -77,7 +77,7 @@ use qed_absint::domains::interval_set::Intervals;
 use qed_absint::domains::intervals::Bound;
 use qed_absint::domains::scalar::{ScalarAnalysis, ScalarEnv};
 use qed_absint::{AbstractDomain, Replay, fixpoint};
-use qed_ir::{Exp, Instr, Loc, NodeId, Procdesc, Pvar, Terminator, Ty, TyKind};
+use qed_ir::{Exp, Instr, Loc, NodeId, Procdesc, Pvar, Ty, TyKind};
 use qed_report::{Issue, IssueLog, IssueType, Severity, Soundness};
 use qed_summaries::SummaryStore;
 use std::collections::HashMap;
@@ -251,64 +251,31 @@ fn length_of(base: &Exp, lengths: &HashMap<Pvar, u64>) -> Option<u64> {
 }
 
 /// Every `base[index]` in an instruction, with where it is.
+///
+/// Indexing nests inside expressions rather than being its own instruction, so
+/// this is a whole-tree walk. `Instr::visit_subexps` is that walk;
+/// what is left here is the one line that says what this checker is looking
+/// for.
 fn accesses_in(instr: &Instr) -> Vec<(Exp, Exp, Loc)> {
-    let (exps, loc): (Vec<&Exp>, Loc) = match instr {
-        Instr::Load { exp, loc, .. } => (vec![exp], *loc),
-        Instr::Store { lhs, rhs, loc, .. } => (vec![lhs, rhs], *loc),
-        Instr::Prune { cond, loc, .. } => (vec![cond], *loc),
-        Instr::Call {
-            callee, args, loc, ..
-        } => (
-            std::iter::once(callee)
-                .chain(args.iter().map(|(arg, _)| arg))
-                .collect(),
-            *loc,
-        ),
-        Instr::Metadata { .. } => (Vec::new(), Loc::UNKNOWN),
-    };
-
+    let loc = instr.loc();
     let mut out = Vec::new();
-    for exp in exps {
-        collect(exp, loc, &mut out);
-    }
+    instr.visit_subexps(&mut |exp| {
+        if let Exp::Lindex(base, index) = exp {
+            out.push(((**base).clone(), (**index).clone(), loc));
+        }
+    });
     out
 }
 
+/// The same, for a node's terminator, anchored where a reader can find it.
 fn accesses_in_terminator(proc: &Procdesc, node: NodeId) -> Vec<(Exp, Exp, Loc)> {
     let node = proc.node(node);
-    let exps: Vec<&Exp> = match &node.terminator {
-        Terminator::Ret(Some(exp)) | Terminator::Throw(exp) => vec![exp],
-        Terminator::Ret(None) | Terminator::Jump(_) | Terminator::Unreachable => Vec::new(),
-    };
-    // A terminator carries no location, so anchor to the last instruction that
-    // has one; reporting at 0:0 with no source to quote is worse than silence.
-    let at = node
-        .instrs
-        .last()
-        .map(|instr| instr.loc())
-        .filter(|loc| !loc.is_unknown())
-        .unwrap_or(node.loc);
-
+    let at = qed_report::node_anchor(node);
     let mut out = Vec::new();
-    for exp in exps {
-        collect(exp, at, &mut out);
-    }
+    node.terminator.visit_subexps(&mut |exp| {
+        if let Exp::Lindex(base, index) = exp {
+            out.push(((**base).clone(), (**index).clone(), at));
+        }
+    });
     out
-}
-
-fn collect(exp: &Exp, loc: Loc, out: &mut Vec<(Exp, Exp, Loc)>) {
-    match exp {
-        Exp::Lindex(base, index) => {
-            out.push(((**base).clone(), (**index).clone(), loc));
-            collect(base, loc, out);
-            collect(index, loc, out);
-        }
-        Exp::BinOp(_, lhs, rhs) => {
-            collect(lhs, loc, out);
-            collect(rhs, loc, out);
-        }
-        Exp::UnOp(_, inner) | Exp::Cast(_, inner) | Exp::Exn(inner) => collect(inner, loc, out),
-        Exp::Lfield(base, _, _) => collect(base, loc, out),
-        _ => {}
-    }
 }

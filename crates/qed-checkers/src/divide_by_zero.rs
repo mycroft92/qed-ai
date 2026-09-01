@@ -270,91 +270,32 @@ fn report(proc: &Procdesc, at: Loc, verdict: Verdict, state: &State, log: &mut I
 
 // -------------------------------------------------------------- finding them
 
-/// Every division and remainder in an instruction, with its divisor and where
-/// it is.
+/// Every divisor in an instruction, with where it is.
 ///
 /// Division is nested inside expressions rather than being its own
-/// instruction, so this walks them. `%` is included: `a % 0` is the same
-/// undefined behaviour as `a / 0`, from the same cause, and splitting them
+/// instruction, so this is a whole-tree walk. `%` is included: `a % 0` is the
+/// same undefined behaviour as `a / 0`, from the same cause, and splitting them
 /// into two issue types would make a reader triage the same bug twice.
 fn divisions_in(instr: &Instr) -> Vec<(Exp, Loc)> {
-    let (exps, loc): (Vec<&Exp>, Loc) = match instr {
-        Instr::Load { exp, loc, .. } => (vec![exp], *loc),
-        Instr::Store { lhs, rhs, loc, .. } => (vec![lhs, rhs], *loc),
-        Instr::Prune { cond, loc, .. } => (vec![cond], *loc),
-        Instr::Call {
-            callee, args, loc, ..
-        } => (
-            std::iter::once(callee)
-                .chain(args.iter().map(|(arg, _)| arg))
-                .collect(),
-            *loc,
-        ),
-        Instr::Metadata { .. } => (Vec::new(), Loc::UNKNOWN),
-    };
-
+    let loc = instr.loc();
     let mut out = Vec::new();
-    for exp in exps {
-        collect_divisors(exp, loc, &mut out);
-    }
+    instr.visit_subexps(&mut |exp| {
+        if let Exp::BinOp(BinOp::Div | BinOp::Rem, _, rhs) = exp {
+            out.push(((**rhs).clone(), loc));
+        }
+    });
     out
 }
 
-/// Divisions in a node's terminator, located at the node.
-///
-/// `Terminator` carries no location of its own, so findings anchor to the
-/// node — which for a `ret` is the line the return is on.
+/// The same, for a node's terminator, anchored where a reader can find it.
 fn divisions_in_terminator(proc: &Procdesc, node: qed_ir::NodeId) -> Vec<(Exp, Loc)> {
     let node = proc.node(node);
-    let exps: Vec<&Exp> = match &node.terminator {
-        qed_ir::Terminator::Ret(Some(exp)) | qed_ir::Terminator::Throw(exp) => vec![exp],
-        qed_ir::Terminator::Ret(None)
-        | qed_ir::Terminator::Jump(_)
-        | qed_ir::Terminator::Unreachable => Vec::new(),
-    };
-    // `Terminator` carries no location, so anchor to the last instruction of
-    // the node — the last thing written before control left it. A node whose
-    // location is unknown would otherwise report at 0:0, with no source to
-    // quote, which is worse than not reporting.
-    let at = node
-        .instrs
-        .last()
-        .map(|instr| match instr {
-            Instr::Load { loc, .. }
-            | Instr::Store { loc, .. }
-            | Instr::Prune { loc, .. }
-            | Instr::Call { loc, .. }
-            | Instr::Metadata { loc, .. } => *loc,
-        })
-        .filter(|loc| !loc.is_unknown())
-        .unwrap_or(node.loc);
-
+    let at = qed_report::node_anchor(node);
     let mut out = Vec::new();
-    for exp in exps {
-        collect_divisors(exp, at, &mut out);
-    }
+    node.terminator.visit_subexps(&mut |exp| {
+        if let Exp::BinOp(BinOp::Div | BinOp::Rem, _, rhs) = exp {
+            out.push(((**rhs).clone(), at));
+        }
+    });
     out
-}
-
-fn collect_divisors(exp: &Exp, loc: Loc, out: &mut Vec<(Exp, Loc)>) {
-    match exp {
-        Exp::BinOp(BinOp::Div | BinOp::Rem, lhs, rhs) => {
-            out.push(((**rhs).clone(), loc));
-            collect_divisors(lhs, loc, out);
-            collect_divisors(rhs, loc, out);
-        }
-        Exp::BinOp(_, lhs, rhs) => {
-            collect_divisors(lhs, loc, out);
-            collect_divisors(rhs, loc, out);
-        }
-        Exp::UnOp(_, inner) | Exp::Cast(_, inner) | Exp::Exn(inner) => {
-            collect_divisors(inner, loc, out)
-        }
-        Exp::Lfield(base, _, _) => collect_divisors(base, loc, out),
-        Exp::Lindex(base, index) => {
-            collect_divisors(base, loc, out);
-            collect_divisors(index, loc, out);
-        }
-        _ => {}
-    }
 }

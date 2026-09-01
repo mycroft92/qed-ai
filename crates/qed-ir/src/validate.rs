@@ -545,14 +545,9 @@ impl Node {
 }
 
 fn terminator_exps(terminator: &Terminator) -> Vec<Exp> {
-    match terminator {
-        Terminator::Jump(targets) => targets
-            .iter()
-            .flat_map(|target| target.args.iter().cloned())
-            .collect(),
-        Terminator::Ret(Some(exp)) | Terminator::Throw(exp) => vec![exp.clone()],
-        Terminator::Ret(None) | Terminator::Unreachable => Vec::new(),
-    }
+    let mut out = Vec::new();
+    terminator.visit_exps(&mut |exp| out.push(exp.clone()));
+    out
 }
 
 /// Program variables an instruction names outside of its expressions —

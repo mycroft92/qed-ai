@@ -337,7 +337,7 @@ impl<C: ProcCfg> TransferFunctions for AssignedTransfer<C> {
             // is a points-to question, so it waits on the heap domain.
             Instr::Call { args, .. } => args
                 .iter()
-                .fold(state, |acc, (arg, _ty)| match address_taken(arg) {
+                .fold(state, |acc, (arg, _ty)| match arg.addressed_pvar() {
                     Some(pvar) => acc.assign(pvar),
                     None => acc,
                 }),
@@ -492,17 +492,3 @@ fn directly_loaded(instr: &Instr) -> Option<(Pvar, Loc)> {
     }
 }
 
-/// The variable whose address an argument denotes, if any.
-///
-/// `&x` is `Lvar(x)`; `&x.field` and `&a[i]` are that under `Lfield` and
-/// `Lindex`. All three hand the callee a route to `x`'s storage. A `Cast` may
-/// sit on top — `(void *)&x` — and changes nothing about what is reachable.
-fn address_taken(exp: &Exp) -> Option<Pvar> {
-    match exp {
-        Exp::Lvar(pvar) => Some(*pvar),
-        Exp::Lfield(base, ..) => address_taken(base),
-        Exp::Lindex(base, _) => address_taken(base),
-        Exp::Cast(_, inner) => address_taken(inner),
-        _ => None,
-    }
-}

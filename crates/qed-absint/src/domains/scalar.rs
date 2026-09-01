@@ -28,8 +28,7 @@ use crate::combinators::{InvertedMap, InvertedSet, Lifted, Pair};
 use crate::domain::{AbstractDomain, HasTop};
 use crate::transfer::TransferFunctions;
 use qed_ir::{
-    BinOp, Const, Exp, Ident, Instr, Metadata, NodeId, Procdesc, Pvar, Terminator, Ty, TyKind,
-    UnOp,
+    BinOp, Const, Exp, Ident, Instr, Metadata, NodeId, Procdesc, Pvar, Ty, TyKind, UnOp,
 };
 use std::collections::HashSet;
 use std::marker::PhantomData;
@@ -376,17 +375,8 @@ pub fn escaping_places(proc: &Procdesc) -> HashSet<Pvar> {
                 Instr::Metadata { .. } => {}
             }
         }
-        match &node.terminator {
-            Terminator::Ret(Some(exp)) | Terminator::Throw(exp) => note(exp, &mut escaping),
-            Terminator::Jump(targets) => {
-                for target in targets {
-                    for arg in &target.args {
-                        note(arg, &mut escaping);
-                    }
-                }
-            }
-            _ => {}
-        }
+        node.terminator
+            .visit_exps(&mut |exp| note(exp, &mut escaping));
     }
     escaping
 }

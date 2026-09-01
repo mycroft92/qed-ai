@@ -108,6 +108,45 @@ pub struct Node {
     pub exn_succs: Vec<NodeId>,
 }
 
+impl Terminator {
+    /// Apply `f` to every expression this terminator contains.
+    ///
+    /// The counterpart of [`Instr::visit_exps`], and the thing five crates had
+    /// each written out by hand.
+    ///
+    /// **Jump arguments count.** They are ordinary expressions, evaluated on
+    /// the edge to bind the target's node parameters, and a traversal that
+    /// skipped them would be silently blind to everything a frontend emitting
+    /// node parameters puts there.
+    ///
+    /// Two of the hand-written copies did skip them, and were not wrong *yet*:
+    /// the fixpoint engine asserts a CFG has no node parameters unless the
+    /// analysis sets `HANDLES_NODE_PARAMS`, so neither checker could ever be
+    /// handed one. That is correctness by an unrelated assertion in another
+    /// crate, which stops holding the day node parameters are supported and
+    /// gives no warning when it does. It is the argument for one traversal
+    /// rather than six.
+    pub fn visit_exps(&self, f: &mut impl FnMut(&Exp)) {
+        match self {
+            Terminator::Jump(targets) => {
+                for target in targets {
+                    for arg in &target.args {
+                        f(arg);
+                    }
+                }
+            }
+            Terminator::Ret(Some(exp)) | Terminator::Throw(exp) => f(exp),
+            Terminator::Ret(None) | Terminator::Unreachable => {}
+        }
+    }
+
+    /// Apply `f` to every expression and **sub-expression** this terminator
+    /// contains. See [`Instr::visit_subexps`].
+    pub fn visit_subexps(&self, f: &mut impl FnMut(&Exp)) {
+        self.visit_exps(&mut |exp| exp.visit(&mut *f));
+    }
+}
+
 impl Node {
     pub fn new(id: NodeId, label: Symbol) -> Node {
         Node {
@@ -237,5 +276,53 @@ impl Procdesc {
             .filter(|n| matches!(n.terminator, Terminator::Ret(_) | Terminator::Throw(_)))
             .map(|n| n.id)
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::exp::Exp;
+    use crate::name::{Ident, Pvar};
+
+    /// The branch six hand-written copies disagreed about.
+    ///
+    /// Two of them omitted it, and no test in the workspace noticed: the one
+    /// fixture with node parameters is *valid*, so a validator that skipped its
+    /// jump arguments still reported nothing and still passed. Asserting the
+    /// traversal directly is what makes the omission visible.
+    #[test]
+    fn a_jump_visits_the_arguments_that_bind_its_target_params() {
+        let mut target = JumpTarget::new(NodeId(1));
+        target.args = vec![Exp::int(0), Exp::var("n0")];
+        let terminator = Terminator::Jump(vec![target]);
+
+        let mut seen = Vec::new();
+        terminator.visit_exps(&mut |exp| seen.push(exp.clone()));
+        assert_eq!(seen, vec![Exp::int(0), Exp::var("n0")]);
+    }
+
+    #[test]
+    fn visit_subexps_reaches_inside_an_expression() {
+        let terminator = Terminator::Ret(Some(Exp::binop(
+            crate::exp::BinOp::Add,
+            Exp::lvar(Pvar::local("x")),
+            Exp::Var(Ident::new("n0")),
+        )));
+
+        let mut leaves = Vec::new();
+        terminator.visit_subexps(&mut |exp| {
+            if matches!(exp, Exp::Lvar(_) | Exp::Var(_)) {
+                leaves.push(exp.clone());
+            }
+        });
+        assert_eq!(
+            leaves,
+            vec![Exp::lvar(Pvar::local("x")), Exp::Var(Ident::new("n0"))]
+        );
+        // `visit_exps` alone stops at the top: one expression, not its operands.
+        let mut shallow = 0;
+        terminator.visit_exps(&mut |_| shallow += 1);
+        assert_eq!(shallow, 1);
     }
 }

@@ -10,7 +10,7 @@
 //! treatment, because a trace whose steps are bare line numbers is a trace
 //! nobody follows.
 
-use qed_ir::Loc;
+use qed_ir::{Loc, Node};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -122,6 +122,31 @@ impl SourceMap {
     }
 }
 
+/// Where to anchor a finding about a node's **terminator**.
+///
+/// A [`Terminator`](qed_ir::Terminator) carries no location of its own — a
+/// division inside a `ret`, an index inside a `throw` — so a finding about one
+/// has to borrow a location from somewhere. The last instruction of the node is
+/// the last thing written before control left it, which is the line a reader
+/// expects to be shown; the node's own location is the fallback when the node
+/// has no located instruction.
+///
+/// # Why this lives here and not on `Node`
+///
+/// Nothing about it is a fact about the IR. It is a *reporting* decision, and
+/// the reason for it is a reporting reason: a finding anchored at an unknown
+/// location quotes no source, and a finding nobody can locate is worse than one
+/// nobody made. CLAUDE.md gives source anchoring to this crate, and design
+/// rule 1 keeps judgements like this one out of `qed-ir`.
+pub fn node_anchor(node: &Node) -> Loc {
+    node.instrs
+        .iter()
+        .rev()
+        .map(|instr| instr.loc())
+        .find(|loc| !loc.is_unknown())
+        .unwrap_or(node.loc)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,6 +188,44 @@ mod tests {
                 let _ = std::fs::remove_dir_all(&self.0);
             }
         }
+    }
+
+    /// A terminator borrows the location of the last **located** instruction,
+    /// not simply the last one.
+    ///
+    /// The copies this replaced took `instrs.last()` and fell straight back to
+    /// the node when it had no location. A node ending in metadata the frontend
+    /// did not locate is ordinary, and it made the finding unquotable for no
+    /// reason — there was a perfectly good line two instructions up.
+    #[test]
+    fn a_terminator_anchors_to_the_last_located_instruction() {
+        use qed_ir::{Instr, Metadata, Node, NodeId, Pvar, Ty};
+
+        let mut node = Node::new(NodeId(0), Symbol::new("entry"));
+        node.loc = Loc::UNKNOWN;
+        node.instrs.push(Instr::Store {
+            lhs: qed_ir::Exp::lvar(Pvar::local("x")),
+            ty: Ty::int(true, 32),
+            rhs: qed_ir::Exp::int(1),
+            loc: Loc::at(7, 3),
+        });
+        node.instrs.push(Instr::Metadata {
+            md: Metadata::VariableLifetimeEnds {
+                pvar: Pvar::local("x"),
+            },
+            loc: Loc::UNKNOWN,
+        });
+
+        assert_eq!(node_anchor(&node), Loc::at(7, 3));
+    }
+
+    #[test]
+    fn a_node_with_no_located_instruction_falls_back_to_itself() {
+        use qed_ir::{Node, NodeId};
+
+        let mut node = Node::new(NodeId(0), Symbol::new("entry"));
+        node.loc = Loc::at(2, 1);
+        assert_eq!(node_anchor(&node), Loc::at(2, 1));
     }
 
     #[test]

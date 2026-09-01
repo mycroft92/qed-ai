@@ -28,7 +28,7 @@ pub use log::{Coverage, IssueLog};
 pub use output::{
     ToolInfo, json, json_with_source, sarif, sarif_with_source, text, text_with_source,
 };
-pub use source::SourceMap;
+pub use source::{SourceMap, node_anchor};
 
 /// The artifact id used when no spec has supplied real ones.
 ///

@@ -295,6 +295,32 @@ impl Exp {
         found
     }
 
+    /// The program variable whose storage this address expression denotes, if
+    /// it denotes one.
+    ///
+    /// `&x` is `Lvar(x)`; `&x.field` and `&a[i]` are that under `Lfield` and
+    /// `Lindex`, and all three hand out a route to `x`'s storage. A `Cast` may
+    /// sit on top — `(void *)&x` — and changes nothing about what is reachable.
+    ///
+    /// Distinct from [`pvars`](Self::pvars), which finds every variable the
+    /// expression *mentions*: `a[i]` mentions both `a` and `i`, and only `a` is
+    /// what the address denotes.
+    ///
+    /// Deliberately not what every checker matching `Lvar` wants. A store's
+    /// left-hand side, for instance, kills `x` only when it is *exactly*
+    /// `Lvar(x)` — a store to `x.f` writes part of `x` and kills nothing — so a
+    /// checker that peels here where it should not will be wrong in a way this
+    /// method cannot warn about.
+    pub fn addressed_pvar(&self) -> Option<Pvar> {
+        match self {
+            Exp::Lvar(pvar) => Some(*pvar),
+            Exp::Lfield(base, ..) | Exp::Lindex(base, _) | Exp::Cast(_, base) => {
+                base.addressed_pvar()
+            }
+            _ => None,
+        }
+    }
+
     /// Apply `f` to this expression and every sub-expression, outermost first.
     pub fn visit(&self, f: &mut impl FnMut(&Exp)) {
         f(self);

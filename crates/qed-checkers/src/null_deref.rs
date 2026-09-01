@@ -34,7 +34,7 @@ use qed_absint::domain::HasTop;
 use qed_absint::domains::scalar::escaping_places;
 use qed_absint::fixpoint;
 use qed_absint::transfer::TransferFunctions;
-use qed_ir::{Const, Exp, Ident, Instr, Loc, NodeId, Procdesc, Pvar, Terminator};
+use qed_ir::{Const, Exp, Ident, Instr, NodeId, Procdesc, Pvar, Terminator};
 use qed_report::{Approximation, Issue, IssueLog, IssueType, Severity, Soundness, TraceStep};
 use qed_summaries::{ProcId, SummaryKind, SummaryStore};
 use serde::{Deserialize, Serialize};
@@ -441,15 +441,3 @@ fn all_locals(proc: &Procdesc) -> Vec<Pvar> {
         .collect()
 }
 
-/// Unused today, kept because the reporting path will want it once traces
-/// cross procedures.
-#[allow(dead_code)]
-fn loc_of(instr: &Instr) -> Loc {
-    match instr {
-        Instr::Load { loc, .. }
-        | Instr::Store { loc, .. }
-        | Instr::Prune { loc, .. }
-        | Instr::Call { loc, .. }
-        | Instr::Metadata { loc, .. } => *loc,
-    }
-}
