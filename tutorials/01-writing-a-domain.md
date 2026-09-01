@@ -156,6 +156,16 @@ Most domains should be built from the combinator kit rather than written out.
 | `InvertedSet<T>` | intersection at join | must-information |
 | `Flat<T>` | ⊥ ⊑ each value ⊑ ⊤ | constant propagation |
 | `BooleanAnd` / `BooleanOr` | one bit | reachability-ish flags |
+| `CountDomain<MAX>` | a counter that saturates at `MAX` | bounded tallies |
+| `Disjuncts<D, MAX>` | a bounded set of alternatives, kept apart | path-sensitivity |
+| `Traced<D>` | `D` plus the events that produced it | rule 8 provenance |
+
+Two of those have a subtlety worth knowing before you reach for them.
+`Disjuncts` **joins** the excess once it hits `MAX`, which keeps every lattice
+law intact and degrades gracefully into single-state analysis — it does not
+drop. And `Traced::leq` and `PartialEq` look only at the value, ignoring the
+events: ordering by provenance would make a loop's state differ from the
+previous iteration's forever, and rule 8 would have bought you a hang.
 
 A per-variable interval analysis is `Lifted<MapDomain<Pvar, Interval>>` and
 needs no new domain code at all.
@@ -181,6 +191,46 @@ The full story, and what would reintroduce it, is in
 [`crates/qed-absint/bug_summaries/001-empty-set-is-not-unreachable.md`](../crates/qed-absint/bug_summaries/001-empty-set-is-not-unreachable.md).
 Note that the property tests **cannot** catch this: `FiniteSet` satisfies every
 lattice law. The defect is in what the engine reads into `is_bottom`.
+
+---
+
+## 6. When it is not a lattice at all
+
+Everything above assumes you are building something the fixpoint engine can
+run, which means a lattice with a `join`. Not every abstract state is one, and
+the newest domain in the tree is the worked example: `domains::heap` implements
+**neither** `AbstractDomain` nor `LatticeValue`.
+
+The reason is its posture. It is an *under-approximating* symbolic execution —
+every state it holds is reachable by some real execution — and the engine meant
+to drive it drops excess states at its budget rather than merging them.
+Dropping breaks `a ⊑ a ⊔ b`, so it is not a lattice operation and cannot live
+in a domain; it is a different *execution strategy*, which is why it belongs in
+an engine beside the fixpoint rather than in a combinator.
+
+What the interface looks like once you accept that:
+
+| | lattice domain | the heap |
+|---|---|---|
+| ordering | `LatticeValue::leq` | an inherent `leq`, used to drop a state that adds nothing |
+| merging | `join`, `widen` | **none written**, because nothing needs one yet |
+| unreachable | `bottom` / `is_bottom` | `None` out of `exec_instr` |
+| lifting | `Lifted<T>` for a domain with no bottom | not needed — there is no bottom to lift to |
+
+The **merging** row is the one with a lesson in it. Joining two memory graphs
+is genuinely hard — Infer avoided it for years — and a `join` written before
+anything calls it is a law violation sitting in the tree waiting for its first
+caller. [`bug_summaries/002`](../crates/qed-absint/bug_summaries/002-an-exception-edge-carries-the-wrong-state.md)
+is what an unexecuted path through this crate turned out to be worth: an
+exception-edge view that looked right until the first test ever ran it. So:
+implement `leq`, run without a `join`, and let the first thing that genuinely
+needs one say what it needs.
+
+`domains::heap` is also why `tests/laws.rs` names one domain as deliberately
+absent rather than leaving a reader to wonder. If you write something that is
+not a lattice, say so where the laws are checked.
+
+The full argument is [`docs/HEAP.md`](../docs/HEAP.md) §4.
 
 ---
 

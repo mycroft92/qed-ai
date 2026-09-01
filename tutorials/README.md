@@ -16,7 +16,10 @@ reference documents in [`docs/`](../docs) explain the machinery these use.
 - **"How do I add a check?"** — start at tutorial 2, then 3.
 - **"Why does my analysis lose precision in loops?"** — [`docs/FIXPOINT.md`](../docs/FIXPOINT.md).
 - **"What does joining actually throw away?"** — [`docs/LATTICES.md`](../docs/LATTICES.md).
-- **"What may I put in the IR?"** — [`docs/IR.md`](../docs/IR.md).
+- **"What may I put in the IR?"** — [`docs/IR.md`](../docs/IR.md). Its §9 also
+  has the rule about not hand-writing a walk over `Exp` or `Terminator`.
+- **"How will the heap be represented, and why is it not a lattice?"** —
+  [`docs/HEAP.md`](../docs/HEAP.md).
 - **"Where does this crate sit?"** — [`docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md).
 - **"What order do procedures get analyzed in, and why is my run not faster on more cores?"** — [`docs/DRIVER.md`](../docs/DRIVER.md).
 - **"What does the CLI expose?"** — [`docs/CLI.md`](../docs/CLI.md).

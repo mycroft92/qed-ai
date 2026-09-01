@@ -111,8 +111,8 @@ pub struct Node {
 impl Terminator {
     /// Apply `f` to every expression this terminator contains.
     ///
-    /// The counterpart of [`Instr::visit_exps`], and the thing five crates had
-    /// each written out by hand.
+    /// The counterpart of [`Instr::visit_exps`], and the thing four crates had
+    /// written out by hand, five times between them.
     ///
     /// **Jump arguments count.** They are ordinary expressions, evaluated on
     /// the edge to bind the target's node parameters, and a traversal that

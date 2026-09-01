@@ -62,8 +62,16 @@ is the one part worth learning from the literature rather than from us.
 ## Tier 2 — the heap
 
 A different literature, and genuinely harder. Needed for use-after-free, leaks,
-and a *sound* null-dereference checker; see build-order step 7 in
-[`CLAUDE.md`](../CLAUDE.md).
+and a null-dereference checker that can see through a pointer; see build-order
+step 7 in [`CLAUDE.md`](../CLAUDE.md).
+
+> **The design is no longer open, and the reading order changed with it.**
+> [`docs/HEAP.md`](../docs/HEAP.md) is the note QED is building to, and its §10
+> supersedes the ordering below. The posture chosen is *under-approximating*
+> symbolic execution in the incorrectness-logic style — every reported state is
+> reachable by some real execution, and silence proves nothing — which reorders
+> what is worth reading and lets one entry be skipped outright. Read that
+> section before starting on this tier.
 
 - **Points-to analysis** — Andersen (inclusion-based, precise, slower) vs.
   Steensgaard (unification-based, coarse, near-linear). The precision/scale
@@ -71,7 +79,11 @@ and a *sound* null-dereference checker; see build-order step 7 in
 - **Shape analysis** — how to represent an unbounded heap in bounded space.
   *Summarization* folds a list into a single abstract node; *materialization*
   unfolds it again when the program touches an element. Getting that pair right
-  is most of the work.
+  is most of the work — *for a sound domain*. Under-approximation gets out of
+  half of it: every allocation is fresh and nothing is ever summarized, so every
+  cell is a singleton and every update is a strong update. That equivalence is
+  the deepest link between the posture and the representation, and it is why
+  `docs/HEAP.md` defers recency abstraction rather than reading it early.
 - **Separation logic** — the frame rule is what makes heap reasoning
   *compositional*, which is to say summary-based rather than whole-program. QED
   is built around summaries, so this is the relevant flavour.
@@ -79,9 +91,11 @@ and a *sound* null-dereference checker; see build-order step 7 in
   one. This is what lets an analyzer start anywhere in a codebase instead of
   needing `main`.
 
-If you read one paper before designing QED's heap domain, make it the
+If you read one paper before working on QED's heap domain, make it the
 bi-abduction one. It is the closest existing work to what this platform is
-shaped for.
+shaped for, and under the chosen posture it is not a later refinement but the
+mechanism itself: the precondition is not bolted on afterwards, it is the
+footprint the execution accumulates as it runs.
 
 ## Tier 3 — precision and scale, when you actually need them
 

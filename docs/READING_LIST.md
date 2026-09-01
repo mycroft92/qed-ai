@@ -48,6 +48,18 @@ the theory lands faster with something concrete to hang it on.
 
 Build-order step 7, and the thing everything about pointers waits on.
 
+> **Superseded as an ordering by [`docs/HEAP.md`](HEAP.md) §10.** This section
+> was written for a *sound* heap domain, and QED is building an
+> under-approximating one in the incorrectness-logic style. That changes the
+> order — the separation-logic and incorrectness lineage comes early rather
+> than late — and lets one entry below be skipped: **Balakrishnan & Reps** is
+> deferred outright, because under-approximation gets strong updates for free.
+> Every allocation is fresh and nothing is summarized, so every cell is a
+> singleton and every update is already strong.
+>
+> The entries here are still the right entries. Take the ordering from
+> `docs/HEAP.md` §10 and use this section for what each one is *for*.
+
 **Start with the survey.** Picking the wrong representation here costs months,
 and the survey is what stops you doing it.
 
@@ -61,7 +73,7 @@ and the survey is what stops you doing it.
 |---|---|
 | **Miné**, *Field-sensitive value analysis of embedded C programs with union types and pointer arithmetic*, LCTES 2006 | Directly on point: embedded C, unions, pointer arithmetic. The nearest thing in the literature to the model QED wants. |
 | **Cousot et al.**, *The ASTRÉE Analyzer*, ESOP 2005 | What being sound on real embedded code actually costs. |
-| **Balakrishnan & Reps**, *Recency-Abstraction for Heap-Allocated Storage*, SAS 2006 | How to get **strong updates** on heap cells. This is the technique that makes per-address attributes useful instead of immediately ⊤. |
+| **Balakrishnan & Reps**, *Recency-Abstraction for Heap-Allocated Storage*, SAS 2006 | How to get **strong updates** on heap cells — for a *sound* domain, where summarization has already merged them. **Deferred**, per `docs/HEAP.md` §10: under-approximation summarizes nothing, so every update is strong already. Worth reading when a sound variant is wanted, and not before. |
 
 ### Points-to, for scale
 

@@ -415,8 +415,8 @@ rather than matching on the variants:
 This is not tidiness. A hand-written match over `Exp` or `Terminator` is correct
 on the day it is written and silently wrong after the next variant is added,
 because adding a variant to an enum a consumer matches with a `_ =>` arm
-produces no error anywhere. Six copies of the terminator walk existed across
-five crates; two of them omitted jump arguments, and nothing failed — the one
+produces no error anywhere. Five copies of the terminator walk existed across
+four crates; two of them omitted jump arguments, and nothing failed — the one
 fixture with node parameters is valid, so a validator skipping its arguments
 still reported nothing and still passed.
 

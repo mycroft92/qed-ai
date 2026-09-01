@@ -121,6 +121,50 @@ fn killed_by_store(&self, lhs: &Exp) -> Option<Pvar> {
 `store %p <- 1` writes through a pointer and may hit anything. It kills
 *nothing*. Liveness has no alias information and must not pretend otherwise.
 
+Note what this deliberately does **not** do: it does not peel `Lfield` or
+`Lindex`. A store to `x.f` writes part of `x` and kills nothing, so matching
+only the bare `Lvar` is the point. `Exp::addressed_pvar` exists for the
+opposite question — *"does this expression hand something a route to `x`'s
+storage?"* — and `&x.f` answers yes to that one. Two questions that look alike
+and want opposite answers; pick by which you are asking, not by which helper is
+nearer.
+
+**Do not write the walk yourself.**
+
+Reading an expression tree is `qed-ir`'s job, and it ships the walks:
+
+| | |
+|---|---|
+| `exp.visit(&mut f)` | this expression and every sub-expression |
+| `exp.pvars()`, `exp.idents()` | the variables and temporaries it names |
+| `exp.addressed_pvar()` | the variable an address expression denotes |
+| `instr.visit_exps(&mut f)` | the operands an instruction holds directly |
+| `instr.visit_subexps(&mut f)` | those, composed with `exp.visit` |
+| `terminator.visit_exps` / `visit_subexps` | the same for a terminator |
+
+So liveness's "generate" is one line:
+
+```rust
+fn generate(&self, live: FiniteSet<Pvar>, exp: &Exp) -> FiniteSet<Pvar> {
+    let mut live = live;
+    for pvar in exp.pvars() {
+        live = live.insert(pvar);
+    }
+    live
+}
+```
+
+This is not tidiness. A hand-written `match` over `Exp` or `Terminator` is
+correct the day it is written and silently wrong after the next variant is
+added, because an arm you wrote as `_ => {}` produces no error anywhere. Five
+copies of the terminator walk once existed across four crates and two of them
+omitted jump arguments; nothing failed, and nothing would have.
+
+The rule, from [`docs/IR.md`](../docs/IR.md) §9: **a `match` on `Exp` or
+`Terminator` outside `qed-ir` should be selecting the one variant you care
+about, not enumerating them all.** If yours enumerates, the traversal you want
+belongs in `qed-ir` — add it there and import it.
+
 **Address-taken variables are never dead.** If `&x` reaches a call, the callee
 may keep the pointer and read through it later. Reuse the existing analysis
 rather than writing another:
@@ -168,9 +212,15 @@ each one.**
     ...
 ```
 
-`Terminator::Jump(Vec<JumpTarget>)` lists targets and nothing else. The
-frontend emits the negation explicitly, so the two sides are distinguished by
-their *condition expressions*, not by position or by a flag.
+`Terminator::Jump(Vec<JumpTarget>)` carries **no condition**. The frontend
+emits the negation explicitly, so the two sides are distinguished by their
+*condition expressions*, not by position or by a flag.
+
+A `JumpTarget` is not empty, though: it carries `args`, the expressions bound
+to the target's node parameters on the edge. If you are scanning terminators
+for something — a division, an index — reach for `Terminator::visit_exps`
+rather than matching `Ret` and `Throw` and stopping there, because those
+arguments are ordinary expressions and a construct can hide in one.
 
 ### So where does `true_branch` come in?
 
@@ -245,6 +295,14 @@ The engine **refuses to run** an analysis that ignores parameters on a CFG that
 has them, rather than letting it read stale bindings. The Clang frontend keeps
 locals in memory and never emits parameters, so most checkers leave this alone.
 
+That assertion is also worth knowing as a hazard. Two checkers skipped jump
+arguments when scanning terminators and were correct only *because* this
+assertion meant they could never be handed such a CFG — correctness resting on
+an unrelated check in another crate, which expires the day node parameters are
+supported and warns nobody when it does. If you find yourself reasoning "that
+case cannot reach me", write down which mechanism is stopping it, and prefer
+the traversal that handles it anyway.
+
 ## 7. Boundary conditions
 
 `initial` is the state where the analysis starts. For a backward analysis that
@@ -308,9 +366,18 @@ impl Checker for Liveness {
     const SUMMARY: &'static str = "finds stores whose value is never read";
     const ISSUE_TYPES: &'static [IssueType] = &[DEAD_STORE];
 
-    fn analyze(&self, proc: &Procdesc, log: &mut IssueLog) { /* ... */ }
+    fn analyze(&self, proc: &Procdesc, _summaries: &SummaryStore, log: &mut IssueLog) {
+        /* ... */
+    }
 }
 ```
+
+Every checker takes the `SummaryStore` whether or not it reads one — the driver
+has already analyzed each callee it could, so what a callee left behind is
+there for the taking. An intraprocedural checker names it `_summaries` and
+moves on. One rule if you do read it: **a missing summary means *unknown*, never
+*empty*.** The procedures whose summaries are absent are disproportionately the
+ones the analysis could not handle.
 
 Then one line in `crates/qed-checkers/src/lib.rs`:
 

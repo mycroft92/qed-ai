@@ -68,6 +68,7 @@ non-convergence instead of silently reporting on guesses.
 use qed_absint::combinators::Lifted;
 use qed_ir::{Procdesc, PvarKind};
 use qed_report::{Issue, IssueLog, IssueType, Soundness};
+use qed_summaries::SummaryStore;
 use crate::Checker;
 use crate::liveness::live_in;
 
@@ -80,7 +81,9 @@ impl Checker for UnusedParam {
     const SUMMARY: &'static str = "finds parameters that are never read";
     const ISSUE_TYPES: &'static [IssueType] = &[UNUSED_PARAMETER];
 
-    fn analyze(&self, proc: &Procdesc, log: &mut IssueLog) {
+    // Intraprocedural: the store is taken and not read. Every checker is
+    // handed it, because the driver has already analyzed the callees.
+    fn analyze(&self, proc: &Procdesc, _summaries: &SummaryStore, log: &mut IssueLog) {
         let Some(live) = live_in(proc) else {
             return; // did not converge; reporting would be unsound
         };
