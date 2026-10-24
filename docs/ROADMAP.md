@@ -5,6 +5,10 @@ the dependency graph that leads to it, and the order the pieces are built in.
 Everything here is scoped to **C and C++**. Other frontends come after this
 milestone is met, not alongside it.
 
+What has to exist around the analysis to ship it — the server, the web UI,
+qualification — is [`PRODUCT.md`](PRODUCT.md). It does not sit on this
+document's critical path.
+
 The status column is a ledger. It moves one way, like the coverage baselines in
 [`benchmarks/`](../benchmarks): a row that goes from *built* back to *not built*
 needs a reason in the commit message.

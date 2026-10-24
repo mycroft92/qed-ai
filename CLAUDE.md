@@ -15,6 +15,10 @@ These companion documents go deeper:
 
 - [`docs/ROADMAP.md`](docs/ROADMAP.md) — the milestone being built toward,
   the infrastructure each checker waits on, and the order it lands in.
+- [`docs/PRODUCT.md`](docs/PRODUCT.md) — what has to exist around the
+  analyzer to sell it: product features, certification and assurance. Independent of the analysis roadmap.
+- [`docs/WEB_UI.md`](docs/WEB_UI.md) — the findings server and web UI, kept as
+  a reference; deferred until the core checkers are ready.
 - [`docs/IR.md`](docs/IR.md) — the core IR's design decisions, what was left
   out, and the test for a proposed addition.
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — how the pieces interlock and
