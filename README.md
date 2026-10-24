@@ -19,11 +19,14 @@ clang-plugin/tests/scopes.c:15:19: warning: the value stored in `scratch` is nev
             int scratch = n * 2;
 ```
 
-> **Status: early.** Two checkers, C and most of C++, no SARIF yet, no build
-> capture yet. What is here is tested (235 tests) and the architecture is
-> settled. See [Where this is going](#where-this-is-going).
+> **Status: early.** Eight checkers, C and most of C++, text/JSON/SARIF output,
+> no build capture yet. What is here is tested (about 500 tests) and the
+> architecture is settled. See [Where this is going](#where-this-is-going).
 
 ---
+
+> **New here?** [`docs/book/`](docs/book/README.md) explains the whole tool in
+> plain language, phase by phase.
 
 ## Contents
 
@@ -929,7 +932,6 @@ Built and tested:
 
 Not yet:
 
-- **SARIF output** — the JSON is already laid out with SARIF in mind
 - **Build capture** — a tool that *observes* a build and writes the spec.
   Deliberately a separate program: see [below](#the-orchestrator)
 - **A sound heap analysis** — the heap checker under-approximates, so silence

@@ -316,8 +316,8 @@ Named so that scope stays where it is:
 ## 8. What landed first
 
 The minimum coherent `analyze`: spec synthesis from loose files, module loading,
-one checker, an `IssueLog`, and text plus JSON output. SARIF once the finding
-shape has survived a real checker.
+one checker, an `IssueLog`, and text plus JSON output. SARIF followed once the
+finding shape had survived a real checker, and is built.
 
 Parsing the spec needs `serde` and `serde_json`, which the workspace does not
 yet depend on. `qed check --spec` and `spec/schema.json` can follow the first

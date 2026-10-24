@@ -11,6 +11,9 @@ engine in between.
 This document is the standing reference for what QED is and the rules that keep
 it coherent. Read it before making structural changes.
 
+New to the project? Start with [`docs/book/`](docs/book/README.md): a plain-language
+walk through the whole tool, phase by phase, from a line of C to a finding.
+
 These companion documents go deeper:
 
 - [`docs/ROADMAP.md`](docs/ROADMAP.md) — the milestone being built toward,

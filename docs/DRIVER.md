@@ -43,17 +43,15 @@ known target. `CallGraph::has_unresolved_calls` reaches the checker through
 nothing is unsound, and by the time scheduling has finished the information is
 gone.
 
-### A known gap: static linkage
+### Static linkage
 
-Procedures are keyed by `Procname`, so two translation units defining the same
-name collapse to one node. That is correct for C's external linkage and wrong
-for `static` functions, which are distinct procedures that happen to share a
-name.
-
-`Procname` is `{ class, name, mangled }` and carries no translation-unit
-identity. Fixing it properly means adding that — which is also what
-[`CLI.md`](CLI.md) §3 needs for artifact scoping, so the two should land
-together rather than separately.
+A C `static` function is a different procedure in every translation unit that
+defines it, so its `Procname` carries the unit it belongs to
+(`clamp@validate_c_2e5a2075`). Two units defining the same `static` name are two
+nodes in the graph, while a non-static function collapses to one, as external
+linkage requires. The narrow remainder is anonymous-namespace class methods in
+C++, which still share a name across units. See
+[`crates/qed-ir/bug_summaries/001`](../crates/qed-ir/bug_summaries/001-static-functions-shared-one-name.md).
 
 ## 3. Tarjan, and why it is iterative
 
@@ -183,10 +181,11 @@ occasionally what a debugging session needs. `--jobs <n>` sets the thread count.
   own tests use counting closures.
 - **It does not decide what a summary means.** It only asks whether one was
   written, via the generation counter.
-- **It does not use the cache yet.** `qed-summaries` has content hashing and a
-  `redb` store, both tested, but nothing yet consults them to skip a procedure
-  whose hash is unchanged. That is build-order step 9, and it belongs here: the
-  driver is the only place that knows what it is about to analyze.
+- **It does not own the cache.** `qed-summaries` has content hashing and a `redb`
+  store; `incremental::run` consults them to skip a procedure whose semantic hash
+  is unchanged, walking up the call graph only while summaries differ. The driver
+  is the only place that knows what it is about to analyze, so that logic lives
+  here, and the `Persistence` hooks keep it ignorant of summary types.
 
 ## 8. Reading a run
 

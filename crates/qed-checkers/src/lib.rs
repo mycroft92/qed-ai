@@ -4,13 +4,12 @@
 //! resulting invariant map into findings. The framework supplies everything
 //! else. See [`tutorials/`](../../../tutorials) for how to write one.
 //!
-//! # The trait is deliberately small
+//! # Summaries are opt-in
 //!
-//! CLAUDE.md sketches a `Checker` with an associated `Summary` and an
-//! `AnalysisCtx`. Neither exists here yet, because neither has a consumer:
-//! every checker today is intraprocedural, and inventing a summary type before
-//! `qed-summaries` exists means designing against nothing. The trait grows a
-//! `Summary` when the first interprocedural checker needs one.
+//! `Checker::analyze` receives the summary store, and a checker that leaves
+//! something for its callers also implements `SummaryKind` and is registered
+//! with `Registered::with_summary`. Only `heap` does so far; the rest are
+//! intraprocedural and have no summary type to name.
 
 pub mod array_bounds;
 pub mod constant_condition;

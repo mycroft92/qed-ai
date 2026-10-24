@@ -51,7 +51,7 @@ themselves see [`CLAUDE.md`](../CLAUDE.md); for the lattice theory see
         │
         │  qed_report::SourceMap  ── quote the original source
         ▼
-  text | JSON                 ── and SARIF, once the shape settles
+  text | JSON | SARIF
 ```
 
 Two nested fixpoints, and they are easy to confuse. The **inner** one is
@@ -59,9 +59,8 @@ Two nested fixpoints, and they are easy to confuse. The **inner** one is
 over the summaries of one recursive component. They share the vocabulary and
 nothing else; see [`DRIVER.md`](DRIVER.md) §4.
 
-Everything above exists today except SARIF output, a real `--spec` parser, and
-the incremental use of the summary cache — which is built and tested but not
-yet wired into a run.
+Everything above exists today, including SARIF output, the `--spec` parser, and
+incremental analysis driven by the summary cache (`qed-driver::incremental`).
 
 ---
 
@@ -288,28 +287,19 @@ that iteration step by step, including why the answer is `[0, 10]` and not
 
 ## What is not built yet
 
-Roughly in the order they should be built:
+Roughly in the order they should be built. See [`ROADMAP.md`](ROADMAP.md) for the
+authoritative list.
 
-- **Interprocedural checkers.** All the machinery is there — `SummaryStore`,
-  the driver's SCC iteration, `AnalysisCtx` — but the `Checker` trait has no
-  `Summary` associated type yet, because nothing has needed one. The first
-  checker that does will settle its shape.
-- **SARIF output.** The JSON is laid out with SARIF's expectations in mind (a
-  run with tool metadata, results with locations and code-flow steps), so this
-  is a renderer rather than a redesign.
-- **The `--spec` parser and `spec/schema.json`.** The synthesized path already
-  exercises the same `Spec` type; what is missing is JSON in and validation.
-  See [`CLI.md`](CLI.md) §3.
-- **Incremental analysis.** Content hashing and the `redb` cache are built and
-  tested; nothing yet consults them to skip a procedure whose hash has not
-  changed. That belongs in `qed-driver`, which is the only place that knows
-  what it is about to analyze. See [`DRIVER.md`](DRIVER.md) §7.
-- **The heap domain** — abstract addresses, edges labelled
-  `Field | Index | Deref`, per-address attributes. Everything in
-  `clang-plugin/tests/smoke/` beyond `missing_return` and the dead stores waits
-  on this.
+- **Scalar checkers on summaries.** `divide-by-zero` and `array-bounds` do not yet
+  record demands on callers, so their `maybe-` issue types stay off by default.
+  The heap checker already works this way (`Checker` has `SummaryKind` via
+  `Registered::with_summary`).
+- **Build capture.** The spec is written by hand or by script; a tool that observes
+  a build and writes it is deliberately a separate program. See
+  [`CLI.md`](CLI.md) §3.
 - **C++ object lifetime** — constructors, destructors, `new`/`delete` are
-  refused by the frontend today, and want the heap domain to exist first.
-- **Translation-unit identity in `Procname`.** Needed twice over: for `static`
-  functions in the call graph ([`DRIVER.md`](DRIVER.md) §2) and for artifact
-  scoping ([`CLI.md`](CLI.md) §3). Worth doing once, for both.
+  refused by the frontend today. The heap domain now exists; the lowering does not.
+- **An over-approximating heap analysis**, so that silence can mean safety. The
+  heap checker is bounded-complete. See [`HEAP.md`](HEAP.md).
+- **`--effort` reaching the heap checker's budgets**, which needs checker-declared
+  options (`CLI.md` §4).
