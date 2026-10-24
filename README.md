@@ -651,15 +651,21 @@ if (cond) { var = 5; }
 if (cond) { x = var + 5; }   // no execution reads an unassigned var
 ```
 
-A single must-analysis reports here, and is not wrong on its own terms — the
-CFG contains the path *¬cond then cond*. That path is infeasible, but the
-abstract state is one set of variables per program point and cannot record that
-the two `cond`s are the same value. This is the pattern that made GCC's
-`-Wmaybe-uninitialized` a warning many projects switch off.
+A single merged must-analysis reports here, and is not wrong on its own terms
+— the CFG contains the path *¬cond then cond*. That path is infeasible, but one
+set of variables per program point cannot record that the two `cond`s are the
+same value. This is the pattern that made GCC's `-Wmaybe-uninitialized` a
+warning many projects switch off.
 
-So that case lands in the weaker bucket, which says so in the finding, and the
-stronger bucket stays a claim worth acting on. Deciding the correlated case
-properly needs path conditions — see [Where this is going](#where-this-is-going).
+So the checker keeps the paths apart. It runs under disjunctive execution beside
+the interval-set scalar domain: the alternative that skipped the assignment also
+carries `cond == 0`, the second test refutes it, and the alternative is dropped.
+No path-condition domain is involved. The correlated case above is silent.
+
+The weaker bucket remains for what the scalar half cannot relate — guards on
+different expressions, a variable whose address escapes, a value a call may have
+changed, or a procedure that branches past the alternative bound — and says so
+in the finding, which keeps the stronger bucket a claim worth acting on.
 
 **Both are P1**, deliberately. Severity says *how bad if real* — an
 indeterminate read is undefined behaviour either way — and *how sure* is what

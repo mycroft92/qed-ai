@@ -83,7 +83,7 @@ Eight checkers, eleven issue types, all intraprocedural except one.
 | `divide-by-zero` | arithmetic | built |
 | `maybe-divide-by-zero` | arithmetic | built, **off by default** |
 | `uninitialized-read` | uninitialized | built — locals only |
-| `maybe-uninitialized-read` | uninitialized | built |
+| `maybe-uninitialized-read` | uninitialized | built — correlated guards on a tracked variable are refuted by disjunctive execution, so it now covers only what the scalar half cannot relate |
 | `null-dereference` | null deref | built — must-null, no heap |
 | `unused-parameter` | maintainability | built, **off by default** |
 | `constant-condition` | correctness | built |

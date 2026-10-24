@@ -1,0 +1,91 @@
+.language = c
+.source = "/Users/madhukar/work/pl_projects/qed/tests/correlated_conditions.c"
+
+define correlated_guard(&x : i32) : i32 !31:5 {
+  local &a : i32;
+  local &y : i32;
+
+  #entry [start]:
+    var_begin &a : i32 !32:7
+    var_begin &y : i32 !33:7
+    store &y <- 0 : i32 !33:11
+    %n0 = load &x : i32 !35:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] (%n0 == 1) !35:7
+    store &a <- 5 : i32 !36:5
+    jmp #if_join_2
+
+  #if_else_1 [prune]:
+    prune [if] not (%n0 == 1) !35:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    %n1 = load &y : i32 !40:7
+    store &y <- (%n1 + 1) : i32 !40:3
+    %n2 = load &x : i32 !42:7
+    jmp #if_then_3, #if_else_4
+
+  #if_then_3 [prune]:
+    prune [if] (%n2 == 1) !42:7
+    %n3 = load &a : i32 !43:9
+    store &y <- (%n3 + 5) : i32 !43:5
+    jmp #if_join_5
+
+  #if_else_4 [prune]:
+    prune [if] not (%n2 == 1) !42:7
+    jmp #if_join_5
+
+  #if_join_5 [join]:
+    %n4 = load &y : i32 !46:10
+    exit_scope &a, &y !46:3
+    ret %n4
+}
+
+define never_assigned(&x : i32) : i32 !51:5 {
+  local &a : i32;
+
+  #entry [start]:
+    var_begin &a : i32 !52:7
+    %n0 = load &x : i32 !53:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] (%n0 == 1) !53:7
+    exit_scope &a !54:5
+    ret 0
+
+  #if_else_1 [prune]:
+    prune [if] not (%n0 == 1) !53:7
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    %n1 = load &a : i32 !56:10
+    exit_scope &a !56:3
+    ret (%n1 + 5)
+}
+
+define assigned_on_both(&x : i32) : i32 !61:5 {
+  local &a : i32;
+
+  #entry [start]:
+    var_begin &a : i32 !62:7
+    %n0 = load &x : i32 !63:7
+    jmp #if_then_0, #if_else_1
+
+  #if_then_0 [prune]:
+    prune [if] (%n0 == 1) !63:7
+    store &a <- 5 : i32 !64:5
+    jmp #if_join_2
+
+  #if_else_1 [prune]:
+    prune [if] not (%n0 == 1) !63:7
+    store &a <- 7 : i32 !66:5
+    jmp #if_join_2
+
+  #if_join_2 [join]:
+    %n1 = load &a : i32 !68:10
+    exit_scope &a !68:3
+    ret (%n1 + 5)
+}

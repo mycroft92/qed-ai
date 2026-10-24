@@ -20,15 +20,34 @@
 //! if (cond) { x = var + 5; }   // never actually reads an unassigned var
 //! ```
 //!
-//! A must-analysis reports here, and it is not wrong on its own terms: the CFG
-//! contains the path *¬cond then cond*, which reaches the read with `var`
-//! unassigned. That path is infeasible in any real execution, but the abstract
-//! state is one set of variables per program point and has no way to record
-//! that the two `cond`s are the same value. Deciding it needs path conditions
-//! — build-order step 8 — and until then the honest answer is not to pretend.
+//! A must-analysis over one merged state reports here, and it is not wrong on
+//! its own terms: the CFG contains the path *¬cond then cond*, which reaches
+//! the read with `var` unassigned. That path is infeasible in any real
+//! execution, but one set of variables per program point cannot record that
+//! the two `cond`s are the same value.
 //!
 //! This is the pattern that made GCC's `-Wmaybe-uninitialized` a warning many
 //! projects switch off.
+//!
+//! # Separating the paths
+//!
+//! So the analysis runs under [`Disjunctive`], paired with the interval-set
+//! scalar domain ([`Both`]). The alternative that skipped the assignment also
+//! carries `cond == 0`; the second `prune cond` refutes it, and the alternative
+//! is dropped. Assignedness never reaches ⊥ on its own — the scalar half does
+//! the refuting — and the verdict is taken over the alternatives that survive.
+//!
+//! No path-condition domain is involved: the fact lives in the value of the
+//! tracked variable, and the load links relate the two SSA temporaries that
+//! were each loaded from it. A store to the variable between the guards kills
+//! the fact, so a guard that is genuinely re-evaluated is a fresh question.
+//!
+//! What still lands in `maybe`: guards the scalar half cannot relate (different
+//! expressions, a variable whose address escapes, a value a call may have
+//! changed) and procedures that branch more than [`BOUND`] allows, where
+//! alternatives degrade to merging. On the `sds` corpus this removed a finding
+//! the merged analysis made on `while (1)`: the loop's never-taken exit edge
+//! reached `bufstrlen` unassigned.
 //!
 //! So the analysis answers **both** questions at once and the reports say which
 //! it is:
@@ -41,8 +60,9 @@
 //!
 //! The first bucket is the one worth putting at the top of a report: no
 //! execution can reach that read with the variable assigned, so there is
-//! nothing to argue about. The correlated case above lands in the second, which
-//! is exactly where a claim the analysis cannot substantiate belongs.
+//! nothing to argue about. The second is where a claim the analysis cannot
+//! substantiate belongs; the correlated case above no longer lands there (see
+//! *Separating the paths*), but guards the scalar half cannot relate still do.
 //!
 //! # Severity is not confidence
 //!
@@ -76,7 +96,8 @@
 //! Neither bucket is `Sound`, and the two are unsound for different reasons.
 //!
 //! **The `maybe` bucket** is a heuristic by construction: it reports precisely
-//! the cases the analysis cannot decide.
+//! the cases the analysis cannot decide, which are fewer than they were but not
+//! none (see above).
 //!
 //! **The definite bucket** rests on one approximation — a `store` through a
 //! computed address (`store %p <- 1`) is not credited as assigning anything,
@@ -88,10 +109,12 @@
 //! Both directions also inherit the call assumption below.
 
 use qed_absint::cfg::{Forward, ProcCfg};
-use qed_absint::combinators::{FiniteSet, InvertedSet, Lifted};
-use qed_absint::domain::LatticeValue;
+use qed_absint::combinators::{Disjuncts, Effort, FiniteSet, InvertedSet, Lifted};
+use qed_absint::domain::{AbstractDomain, LatticeValue};
+use qed_absint::domains::interval_set::Intervals;
+use qed_absint::domains::scalar::{ScalarAnalysis, ScalarState};
 use qed_absint::fixpoint;
-use qed_absint::transfer::TransferFunctions;
+use qed_absint::transfer::{Disjunctive, TransferFunctions};
 use qed_ir::{Exp, Instr, Loc, Metadata, NodeId, Procdesc, Pvar, PvarKind};
 use qed_report::{
     Approximation, Issue, IssueLog, IssueType, Severity, Soundness, TraceStep,
@@ -230,9 +253,12 @@ impl Checker for Uninitialized {
         let _entered = span.enter();
 
         let cfg = Forward::new(proc);
-        let transfer: AssignedTransfer<Forward> = AssignedTransfer {
-            marker: PhantomData,
-        };
+        let transfer: Analysis<'_> = Disjunctive::new(Product {
+            assigned: AssignedTransfer {
+                marker: PhantomData,
+            },
+            scalar: ScalarAnalysis::new(proc),
+        });
         let invariants = fixpoint::analyze(&transfer, &cfg);
         if !invariants.converged() {
             debug!("did not converge; not reporting");
@@ -242,17 +268,20 @@ impl Checker for Uninitialized {
         let approximations = approximations_of(proc);
 
         for node in cfg.nodes() {
-            let Some(Lifted::Value(entry)) = invariants.pre(node) else {
+            let Some(entry) = invariants.pre(node) else {
                 continue; // unreachable
             };
             // The invariant map is per node; the defect is per instruction. So
             // replay the node — in a forward analysis the running state is
             // exactly the state *before* each instruction, which is what the
             // reporting rule needs.
-            let mut state = Lifted::Value(entry.clone());
+            let mut state = entry.clone();
             for instr in cfg.instrs(node) {
-                if let Lifted::Value(assigned) = &state
-                    && let Some((pvar, at, verdict)) = defect_at(assigned, instr)
+                // The surviving alternatives are exactly the feasible paths, so
+                // joining their assignedness gives the old merged answer minus
+                // the paths a scalar fact refuted.
+                if let Some(assigned) = feasible_assignedness(&state)
+                    && let Some((pvar, at, verdict)) = defect_at(&assigned, instr)
                 {
                     trace!(%pvar, ?verdict, "read of an unassigned variable");
                     report(proc, pvar, at, verdict, &approximations, log);
@@ -260,6 +289,110 @@ impl Checker for Uninitialized {
                 state = transfer.exec_instr(state, &cfg, node, 0, instr);
             }
         }
+    }
+}
+
+/// Path separation costs one alternative per live branch; `Low` separates a
+/// couple of nested conditionals, which is where correlated guards live.
+const BOUND: usize = Effort::LOW;
+
+type Analysis<'a> = Disjunctive<Product<'a>, BOUND>;
+
+fn feasible_assignedness(state: &Disjuncts<Both, BOUND>) -> Option<Assignedness> {
+    state
+        .iter()
+        .filter_map(|both| match &both.assigned {
+            Lifted::Value(a) => Some(a.clone()),
+            Lifted::Bottom => None,
+        })
+        .reduce(|a, b| a.join(&b))
+}
+
+// ------------------------------------------------------------------ product
+
+/// Assignedness and a scalar environment, in lockstep.
+///
+/// Neither refutes the other's paths on its own: assignedness never reaches ⊥
+/// at a `prune`, and the scalar environment knows nothing of assignment. Paired
+/// so that when the scalar half refutes a path the whole alternative is
+/// dropped, which is what lets `Disjuncts` discard it.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Both {
+    assigned: Assigned,
+    scalar: ScalarState<Intervals>,
+}
+
+impl Both {
+    fn new(assigned: Assigned, scalar: ScalarState<Intervals>) -> Both {
+        if assigned.is_bottom() || scalar.is_bottom() {
+            Both::bottom()
+        } else {
+            Both { assigned, scalar }
+        }
+    }
+}
+
+impl AbstractDomain for Both {
+    fn bottom() -> Both {
+        Both {
+            assigned: Lifted::Bottom,
+            scalar: Lifted::Bottom,
+        }
+    }
+
+    fn is_bottom(&self) -> bool {
+        self.assigned.is_bottom() || self.scalar.is_bottom()
+    }
+}
+
+impl LatticeValue for Both {
+    fn leq(&self, rhs: &Both) -> bool {
+        self.assigned.leq(&rhs.assigned) && self.scalar.leq(&rhs.scalar)
+    }
+
+    fn join(&self, rhs: &Both) -> Both {
+        Both {
+            assigned: self.assigned.join(&rhs.assigned),
+            scalar: self.scalar.join(&rhs.scalar),
+        }
+    }
+
+    fn widen(prev: &Both, next: &Both, num_iters: u32) -> Both {
+        Both {
+            assigned: LatticeValue::widen(&prev.assigned, &next.assigned, num_iters),
+            scalar: LatticeValue::widen(&prev.scalar, &next.scalar, num_iters),
+        }
+    }
+}
+
+struct Product<'a> {
+    assigned: AssignedTransfer<Forward<'a>>,
+    scalar: ScalarAnalysis<Forward<'a>, Intervals>,
+}
+
+impl<'a> TransferFunctions for Product<'a> {
+    type Domain = Both;
+    type Cfg = Forward<'a>;
+
+    fn initial(&self, cfg: &Self::Cfg, entry: NodeId) -> Both {
+        Both::new(
+            self.assigned.initial(cfg, entry),
+            self.scalar.initial(cfg, entry),
+        )
+    }
+
+    fn exec_instr(&self, pre: Both, cfg: &Self::Cfg, node: NodeId, index: usize, instr: &Instr) -> Both {
+        Both::new(
+            self.assigned.exec_instr(pre.assigned, cfg, node, index, instr),
+            self.scalar.exec_instr(pre.scalar, cfg, node, index, instr),
+        )
+    }
+
+    fn exec_edge(&self, state: Both, cfg: &Self::Cfg, from: NodeId, to: NodeId) -> Both {
+        Both::new(
+            state.assigned,
+            self.scalar.exec_edge(state.scalar, cfg, from, to),
+        )
     }
 }
 
@@ -447,8 +580,8 @@ fn report(
             at,
             proc.name(),
             "at least one path here assigns it and at least one does not; if the \
-             branches are correlated this is a false positive, which needs path \
-             conditions to decide",
+             branches are correlated through something the analysis does not \
+             track, this is a false positive",
         )]);
     }
     log.report(issue);

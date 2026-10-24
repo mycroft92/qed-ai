@@ -19,7 +19,7 @@ top what it expects, so a surprise is a real signal.
 | `aliasing.c` | **No findings.** Stores that look dead and are not, because the value is read back through a pointer. |
 | `dead_stores.c` | **Six dead stores.** Nothing here has its address taken, so the checker reasons exactly. |
 | `null_deref.c` | **Two null dereferences** — one local, one only visible across a call. Four near-misses that must stay silent. |
-| `correlated_conditions.c` | **One `maybe-uninitialized-read` and one `uninitialized-read`.** Two guards on the same value; the *maybe* finding is a false positive, reported as one. |
+| `correlated_conditions.c` | **One `uninitialized-read`, nothing else.** Two guards on the same value; the paths are kept apart and the infeasible one refuted, so the safe read is silent. |
 | `incremental/` | Three files for `scripts/incremental.sh`; see below. |
 
 ## Why the first two are a pair
@@ -53,7 +53,8 @@ quieter, that file catches it; if it makes it noisier, `aliasing.c` does.
 
 ## correlated_conditions.c
 
-The file exists to show a checker being honest about what it cannot decide:
+The file is the case that decides whether an uninitialized-read checker is
+usable:
 
 ```c
 if (x == 1) { a = 5; }
@@ -66,14 +67,15 @@ lower to two *different* SSA temporaries, `%n0` and `%n2`, each loaded from
 `&x`. A set-of-variables analysis has no way to record that they are the same
 value, and the CFG genuinely contains the path *¬(x==1) then (x==1)*.
 
-So the finding is real *on the analysis's own terms* and wrong about the
-program, which is exactly the situation the two-bucket split exists for. It is
-reported as `maybe-uninitialized-read`, beside a `never_assigned` case reported
-as `uninitialized-read` where there is nothing to argue about. Read the two
-findings next to each other; the difference between them is the point.
+A single merged state would report it: the CFG genuinely contains that path.
+The checker runs under `Disjunctive` beside the interval-set scalar domain, so
+the alternative that skipped the assignment carries `x != 1` and the second
+guard refutes it. Only `never_assigned` is reported, as `uninitialized-read`,
+where there is nothing to argue about.
 
 This is the pattern that made GCC's `-Wmaybe-uninitialized` a warning many
-projects switch off. Deciding it needs path conditions — build-order step 8.
+projects switch off. The `maybe` bucket remains for guards the scalar half
+cannot relate; it was a false positive here before it was fixed here.
 
 ```bash
 ./scripts/run.sh tests/correlated_conditions.c --checkers uninitialized

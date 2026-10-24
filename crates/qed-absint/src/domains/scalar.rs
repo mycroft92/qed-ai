@@ -174,6 +174,17 @@ impl<C: ProcCfg, V: ScalarValue> ScalarAnalysis<C, V> {
         taken: bool,
     ) -> Option<ScalarEnv<V>> {
         let Exp::BinOp(op, lhs, rhs) = cond else {
+            // `!e` holds exactly when `e` does not.
+            if let Exp::UnOp(UnOp::LNot, inner) = cond {
+                return self.assume(env, links, inner, !taken);
+            }
+            // A bare variable used as a condition is `v != 0`, and the branch
+            // that did not take it is `v == 0`. Recording that is what lets a
+            // later test of the same variable contradict this one.
+            if self.place_of(cond).is_some() {
+                let nonzero = Exp::BinOp(BinOp::Ne, Box::new(cond.clone()), Box::new(Exp::int(0)));
+                return self.assume(env, links, &nonzero, taken);
+            }
             // Anything else is used as a truth value, refutable only when its
             // abstract value settles the question.
             let value = self.eval(&env, cond);

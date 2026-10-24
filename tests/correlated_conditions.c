@@ -10,21 +10,23 @@
 // projects switch off. QED does not switch it off; it puts it in a different
 // bucket and says which bucket a finding is in.
 //
-// Expected: one finding, and it must be the *maybe* one.
+// Expected: one finding, and it must be the definite one.
 //
-//   correlated_guard   -> maybe-uninitialized-read   (this is a false positive,
-//                                                     and is labelled as one)
+//   correlated_guard   -> silent                     (the paths are separated
+//                                                     and the bad one refuted)
 //   never_assigned     -> uninitialized-read         (a real defect)
 //   assigned_on_both   -> silent
 //
 //   ./scripts/run.sh tests/correlated_conditions.c --checkers uninitialized
 //
-// Deciding the first case needs path conditions — build-order step 8 — which
-// is why the honest answer today is a separate issue type rather than silence.
+// The first case used to be a false positive, labelled as one, because a single
+// merged state cannot say the two guards test the same value. The checker now
+// keeps the paths apart and lets a scalar domain refute the infeasible one; see
+// the module docs of `uninitialized.rs`.
 //
 // The same case is pinned as textual IR, where it will not drift when the
 // frontend changes how it lowers an `if`:
-// `crates/qed-checkers/tests/uninitialized.rs::the_correlated_condition_case_lands_in_maybe`.
+// `crates/qed-checkers/tests/uninitialized.rs::the_correlated_condition_case_is_refuted_by_the_scalar_half`.
 
 // -- the case: same guard twice ----------------------------------------------
 

@@ -100,9 +100,10 @@ define f() : i32 !1:1 {
 #[test]
 fn assigned_on_one_branch_only_is_a_maybe_not_a_definite() {
     // The distinction the split exists for. *Some* path assigns it, so this is
-    // not the "nothing could have written it" case — and if the two branches
-    // turn out to be correlated it is a false positive, which is exactly what
-    // the weaker issue type is admitting.
+    // not the "nothing could have written it" case — and if the branches are
+    // correlated through something the analysis does not track it is a false
+    // positive, which is exactly what the weaker issue type is admitting. (A
+    // guard on the same tracked variable is refuted; see the correlated test.)
     let source = r#"
 .language = c
 define f(&c : i32) : i32 !1:1 {
@@ -134,20 +135,13 @@ define f(&c : i32) : i32 !1:1 {
     );
 }
 
-#[test]
-fn the_correlated_condition_case_lands_in_maybe() {
-    // ```c
-    // if (cond) { var = 5; }
-    // if (cond) { x = var + 5; }   // no execution reads an unassigned var
-    // ```
-    //
-    // Note the two conditions are *different* SSA temporaries — `%n0` and
-    // `%n1` — both loaded from `&c`. Nothing in this domain can relate them,
-    // which is why the finding belongs in the bucket that says so rather than
-    // in the one that claims certainty. Deciding it needs path conditions.
-    let source = r#"
+/// `if (c) { v = 5; } ... if (c) { read v; }` with a configurable middle and
+/// second guard, so the three tests below differ only in what they change.
+fn two_guards(between: &str, second: &str) -> String {
+    format!(
+        r#"
 .language = c
-define f(&c : i32) : i32 !1:1 {
+define f(&c : i32, &d : i32) : i32 !1:1 {{
   local &var : i32;
 
   #entry [start]:
@@ -165,7 +159,8 @@ define f(&c : i32) : i32 !1:1 {
     jmp #join1
 
   #join1 [join]:
-    %n1 = load &c : i32 !5:7
+    {between}
+    %n1 = load &{second} : i32 !5:7
     jmp #then2, #else2
 
   #then2 [prune]:
@@ -179,10 +174,44 @@ define f(&c : i32) : i32 !1:1 {
 
   #join2 [join]:
     ret 0
+}}
+"#
+    )
 }
-"#;
-    assert_eq!(maybe(source), vec![5]);
-    assert!(definite(source).is_empty());
+
+#[test]
+fn the_correlated_condition_case_is_refuted_by_the_scalar_half() {
+    // ```c
+    // if (cond) { var = 5; }
+    // if (cond) { x = var + 5; }   // no execution reads an unassigned var
+    // ```
+    //
+    // The two conditions are *different* SSA temporaries, `%n0` and `%n1`, both
+    // loaded from `&c`. The alternative that took the first `else` carries
+    // `c == 0`, and the second `prune` refutes it, so the path that would read
+    // `var` unassigned is gone. This test used to pin the false positive; it
+    // now pins its absence.
+    let source = two_guards("", "c");
+    assert!(maybe(&source).is_empty(), "{:?}", maybe(&source));
+    assert!(definite(&source).is_empty());
+}
+
+#[test]
+fn a_guard_on_a_different_variable_is_still_a_maybe() {
+    // Refutation must come from a fact, not from the shape. `d` says nothing
+    // about `c`, so the path that skipped the assignment is still feasible.
+    let source = two_guards("", "d");
+    assert_eq!(maybe(&source), vec![5]);
+}
+
+#[test]
+fn reassigning_the_guard_between_the_tests_is_still_a_maybe() {
+    // The first test's fact about `c` died with the store, so the second test
+    // is a fresh question. Refuting here would be unsound. (Storing a literal
+    // would make the second guard decidable and the silence correct; the value
+    // has to depend on the path.)
+    let source = two_guards("store &c <- (%n0 + 1) : i32 !4:3", "c");
+    assert_eq!(maybe(&source), vec![5]);
 }
 
 // -- must stay quiet ---------------------------------------------------------
