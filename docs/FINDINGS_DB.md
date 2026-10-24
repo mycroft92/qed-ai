@@ -56,7 +56,7 @@ avoid an error message is not a trade anyone would accept if asked.
   "tool_dirty": true,
   "argv": ["qed", "analyze", "--findings-db", "..."],
   "cwd": "/src/proj",
-  "checkers": ["liveness", "null-deref"],
+  "checkers": ["liveness", "heap"],
   "findings": 1,
   "incremental": false
 }

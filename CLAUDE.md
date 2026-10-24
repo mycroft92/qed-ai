@@ -477,6 +477,10 @@ The sequence matters; each step exercises the previous one's weak points.
    `Field | Index | Deref`, per-address attributes (`Invalid(reason)`,
    `Allocated`, `Uninitialized`, `MustBeValid`), and value history. Then
    null-dereference, then use-after-free, then leaks, in that order.
+   *Done.* One checker, `heap`, with use-after-free, null dereference,
+   leaks, dangling stack addresses and uninitialized fields; the C library is
+   described by models. Every finding is a real path, and silence proves
+   nothing (`BoundedComplete`). See [`docs/HEAP.md`](docs/HEAP.md).
 8. **Path conditions** — a purpose-built arithmetic domain. Still no SMT.
 9. **Incremental analysis** — once everything above is stable.
 

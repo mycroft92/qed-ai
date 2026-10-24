@@ -4,6 +4,7 @@
 ./benchmarks/fetch.sh      # once — pulls the corpora into vendor/ (gitignored)
 ./benchmarks/run.sh        # lower everything, diff against the baselines
 ./benchmarks/run.sh --analyze   # and run the checkers over what lowered
+                                # (the release build: exploring paths in debug takes minutes)
 ```
 
 ---

@@ -1,0 +1,267 @@
+//! Bounded exploration: the engine for the heap domain.
+//!
+//! `docs/HEAP.md` §8 step 2 closes on two tests, and they are the first two
+//! here: a two-branch procedure keeps both states apart, and a budget test
+//! shows states being *dropped* rather than joined. The rest pin the behaviour
+//! those depend on.
+
+use qed_absint::domains::heap::{HeapAnalysis, HeapState};
+use qed_absint::domains::interval_set::{IntervalSet, VALUE_BOUND};
+use qed_absint::domains::scalar::ScalarValue;
+use qed_absint::explore::{Budget, Budgets, Exploration, ExitKind, explore, explore_observed};
+use qed_ir::Procdesc;
+
+type V = IntervalSet<VALUE_BOUND>;
+
+fn procedure(source: &str) -> Procdesc {
+    qed_textual::parse_module(source)
+        .unwrap_or_else(|e| panic!("{e}\n--- source ---\n{source}"))
+        .procedures
+        .into_iter()
+        .next()
+        .expect("the fixture defines a procedure")
+}
+
+fn run(source: &str, budgets: Budgets) -> Exploration<V> {
+    explore(&procedure(source), &HeapAnalysis::<V>::new(), budgets)
+}
+
+/// What each exit returned, as the literal the path condition pins it to.
+fn returned(exploration: &Exploration<V>) -> Vec<Option<i128>> {
+    let mut out: Vec<_> = exploration
+        .exits
+        .iter()
+        .map(|exit| {
+            exit.returned
+                .and_then(|value| exit.state.constraint(value).as_constant())
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// `if (c) x = 1; else x = 2; return x;`
+const TWO_BRANCHES: &str = "\
+define f(&c : i32) : i32 {
+  local &x : i32;
+  #entry [start]:
+    %n0 = load &c : i32
+    jmp #then, #else
+  #then [prune]:
+    prune [if] %n0
+    store &x <- 1 : i32
+    jmp #join
+  #else [prune]:
+    prune [if] not %n0
+    store &x <- 2 : i32
+    jmp #join
+  #join [join]:
+    %n1 = load &x : i32
+    ret %n1
+}
+";
+
+// ------------------------------------------------- the tests the step closes on
+
+#[test]
+fn a_two_branch_procedure_keeps_both_states_apart() {
+    let exploration = run(TWO_BRANCHES, Budgets::default());
+
+    // A join would give one exit returning ⊤. Two exits, each pinned to its own
+    // arm's value, is the whole claim.
+    assert_eq!(exploration.exits.len(), 2);
+    assert_eq!(returned(&exploration), vec![Some(1), Some(2)]);
+    assert!(exploration.complete(), "{:?}", exploration.truncations);
+    assert!(exploration.exits.iter().all(|e| e.kind == ExitKind::Return));
+}
+
+#[test]
+fn past_the_budget_states_are_dropped_not_joined() {
+    // Three sequential diamonds: eight paths reach the exit.
+    let mut body = String::from("define f(&a : i32, &b : i32, &c : i32) : i32 {\n  #n0 [start]:\n");
+    body.push_str("    %a = load &a : i32\n    jmp #at, #af\n");
+    for (name, next) in [("a", "b"), ("b", "c")] {
+        body.push_str(&format!(
+            "  #{name}t [prune]:\n    prune [if] %{name}\n    jmp #{name}j\n\
+               #{name}f [prune]:\n    prune [if] not %{name}\n    jmp #{name}j\n\
+               #{name}j [join]:\n    %{next} = load &{next} : i32\n    jmp #{next}t, #{next}f\n"
+        ));
+    }
+    body.push_str(
+        "  #ct [prune]:\n    prune [if] %c\n    jmp #cj\n\
+           #cf [prune]:\n    prune [if] not %c\n    jmp #cj\n\
+           #cj [join]:\n    ret 0\n}\n",
+    );
+
+    let full = run(&body, Budgets { paths: 100, unroll: 3 });
+    assert!(full.complete());
+    assert_eq!(full.exits.len(), 8);
+
+    // The join node sees 2, then 4, then 8 arrivals. Capping admission at 3
+    // must cut some off and say where.
+    let capped = run(&body, Budgets { paths: 3, unroll: 3 });
+    assert!(!capped.complete());
+    assert!(capped.exits.len() < 8);
+    assert!(
+        capped
+            .truncations
+            .iter()
+            .any(|t| t.budget == Budget::Paths && t.dropped > 0),
+        "{:?}",
+        capped.truncations
+    );
+    // Dropped, not merged: every surviving exit is still one concrete arm,
+    // never a state that stands for two.
+    assert!(returned(&capped).iter().all(|r| r == &Some(0)));
+}
+
+// ------------------------------------------------------------- what it relies on
+
+#[test]
+fn a_prune_that_cannot_hold_ends_the_path() {
+    // `x == 0` then `x == 1` on the same cell: the second prune refutes.
+    let source = "\
+define f() : i32 {
+  local &x : i32;
+  #entry [start]:
+    store &x <- 0 : i32
+    %n0 = load &x : i32
+    jmp #t, #e
+  #t [prune]:
+    prune [if] (%n0 == 1)
+    ret 1
+  #e [prune]:
+    prune [if] not (%n0 == 1)
+    ret 2
+}
+";
+    let exploration = run(source, Budgets::default());
+    assert_eq!(returned(&exploration), vec![Some(2)]);
+    assert_eq!(exploration.refuted, 1);
+}
+
+#[test]
+fn a_bare_truthiness_test_is_recorded_so_a_later_test_contradicts_it() {
+    // `if (c) {...} if (c) {...}`: the arm that took `not c` knows `c == 0`, so
+    // the second `prune c` refutes it. The heap's `assume` once checked the
+    // value and recorded nothing, as the scalar domain's had.
+    let source = "\
+define f(&c : i32) : i32 {
+  #entry [start]:
+    %n0 = load &c : i32
+    jmp #a, #b
+  #a [prune]:
+    prune [if] %n0
+    jmp #mid
+  #b [prune]:
+    prune [if] not %n0
+    jmp #mid
+  #mid [join]:
+    %n1 = load &c : i32
+    jmp #x, #y
+  #x [prune]:
+    prune [if] %n1
+    ret 1
+  #y [prune]:
+    prune [if] not %n1
+    ret 2
+}
+";
+    let exploration = run(source, Budgets::default());
+    // Two feasible paths, not four: (c, c) and (not c, not c).
+    assert_eq!(exploration.exits.len(), 2);
+    assert_eq!(returned(&exploration), vec![Some(1), Some(2)]);
+    assert_eq!(exploration.refuted, 2);
+}
+
+#[test]
+fn a_loop_whose_state_does_not_change_ends_by_subsumption_not_by_budget() {
+    // Nothing in the body changes what is known, apart from the guard's own
+    // refinement, so the second arrival at the head is covered by the first.
+    // No budget is spent and nothing is reported as cut, because nothing was.
+    let source = "\
+define f(&n : i32) : i32 {
+  #entry [start]:
+    jmp #head
+  #head [join]:
+    %n0 = load &n : i32
+    jmp #body, #out
+  #body [prune]:
+    prune [if] (%n0 != 0)
+    jmp #head
+  #out [prune]:
+    prune [if] not (%n0 != 0)
+    ret 0
+}
+";
+    let exploration = run(source, Budgets::default());
+    assert!(exploration.complete(), "{:?}", exploration.truncations);
+    assert!(exploration.subsumed >= 1);
+    assert_eq!(exploration.exits.len(), 1);
+}
+
+#[test]
+fn a_counting_loop_is_unrolled_to_the_budget_and_the_cut_is_reported() {
+    // `i` takes a new value every iteration, so no state covers the next and
+    // only the unrolling limit stops it.
+    let source = "\
+define f() : i32 {
+  local &i : i32;
+  #entry [start]:
+    store &i <- 0 : i32
+    jmp #head
+  #head [join]:
+    %n0 = load &i : i32
+    jmp #body, #out
+  #body [prune]:
+    prune [if] (%n0 < 100)
+    store &i <- (%n0 + 1) : i32
+    jmp #head
+  #out [prune]:
+    prune [if] not (%n0 < 100)
+    ret %n0
+}
+";
+    let exploration = run(source, Budgets { paths: 100, unroll: 3 });
+
+    // It terminates, which is the point: no widening, and a finite answer.
+    // Every path that left the loop was cut first, because 100 iterations is
+    // far past the limit, so the exits are empty and the cut says why.
+    assert!(
+        exploration
+            .truncations
+            .iter()
+            .any(|t| t.budget == Budget::Unroll && t.dropped > 0),
+        "a loop cut at its unrolling limit must say so: {:?}",
+        exploration.truncations
+    );
+    assert!(exploration.exits.is_empty());
+}
+
+#[test]
+fn an_observer_sees_the_state_before_each_instruction() {
+    let proc = procedure(TWO_BRANCHES);
+    let mut seen = Vec::new();
+    explore_observed(
+        &proc,
+        &HeapAnalysis::<V>::new(),
+        HeapState::new(),
+        Budgets::default(),
+        |step| seen.push((step.node, step.index)),
+    );
+    // entry(1) + then(2) + else(2) + join(2): one visit per instruction per path.
+    assert_eq!(seen.len(), 1 + 2 + 2 + 1 + 1);
+}
+
+#[test]
+fn exploration_is_deterministic() {
+    let a = run(TWO_BRANCHES, Budgets::default());
+    let b = run(TWO_BRANCHES, Budgets::default());
+    let shape = |e: &Exploration<V>| {
+        e.exits
+            .iter()
+            .map(|x| (x.node, x.kind))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shape(&a), shape(&b));
+}

@@ -480,20 +480,37 @@ CLAUDE.md's testing rules — compiling C to test a domain is an integration tes
 2. **`explore.rs`** — bounded exploration, drop at the budget, no summaries.
    *Closes when* a two-branch procedure keeps both states apart and the budget
    test shows states being dropped rather than joined.
+   ***Done.*** `crates/qed-absint/src/explore.rs`, closed by
+   `tests/explore.rs::a_two_branch_procedure_keeps_both_states_apart` and
+   `::past_the_budget_states_are_dropped_not_joined`. See §11.
 3. **Attributes plus the tier-3 intrinsics** `__qed_alloc` / `__qed_free`.
    *Closes when* `use-after-free` fires intraprocedurally, with a trace reading
    *allocated here → freed here → used here*. **First new defect class.**
+   ***Done.*** `tests/heap_faults.rs::use_after_free_fires_with_the_trace_allocated_freed_used`
+   at the domain, and `crates/qed-checkers/tests/heap.rs::use_after_free_is_reported_with_allocated_freed_used`
+   at the checker, which asserts the trace step by step. The seven intrinsics
+   and `models/libc.qed` landed here; see `MODELS.md` §7.
 4. **Abduction and `HeapSummary`.** *Closes when* the same bug is found with the
    `free` and the use in different procedures, and the finding is labelled
    latent or manifest.
+   ***Done.*** `tests/heap_faults.rs::the_same_bug_is_found_with_the_free_in_another_procedure`,
+   `::a_callee_that_dereferences_its_parameter_is_latent_until_a_caller_passes_null`
+   and `::a_demand_composes_through_a_caller_that_forwards_its_parameter` — the
+   last being the point of abduction, that an obligation travels through a
+   caller that merely forwards its parameter. A manifest finding names the
+   callee and carries the callee's own account of where it dereferenced.
 5. **The rest of wave 1**, in dependency order: `null-dereference` rebuilt
    (`MustBeValid` + `path.may_be(0)`), then `memory-leak` (an `Allocated`
    address unreachable from the stack at exit), `resource-leak` (the same
    mechanism, different `AllocKind`), `stack-address-escape` (needs the pre/post
    pair), `constant-address-dereference`, and `uninitialized` extended to fields.
+   ***Done***, as one checker (`crates/qed-checkers/src/heap.rs`) with eight
+   issue types; the must-null `null-deref` checker is retired.
 6. **Baselines over `benchmarks/`, read by a person.** The roadmap's definition
    of a wave being done, and the only thing that turns any precision claim here
    into a measurement.
+   ***Done.*** Read by hand across all seven corpora; `ROADMAP.md` wave 1 has
+   the result. Reading them is what found nine of the corrections in §11.
 
 Step 3 is the first point where the whole thing is worth having. Steps 1 and 2
 should be judged on whether they get there, not on their own elegance.
@@ -501,7 +518,7 @@ should be judged on whether they get there, not on their own elegance.
 ### Where the code goes
 
 ```
-crates/qed-absint/src/domains/heap/{mod,absval,graph,attrs,summary}.rs
+crates/qed-absint/src/domains/heap/{mod,absval,graph,attrs,fault,summary}.rs
 crates/qed-absint/src/explore.rs        sibling of fixpoint.rs
 crates/qed-checkers/src/{use_after_free,memory_leak,resource_leak,…}.rs
 models/libc.qed                          new; malloc, free, fopen, fclose
@@ -620,3 +637,138 @@ nothing to memory. That is not a conservative approximation, it is no model at
 all — steps 3 and 4 supply one, first for the allocation intrinsics and then for
 arbitrary procedures via a summary. Until then **no checker should be wired to
 this domain**, and none is.
+
+---
+
+**What step 2 decided, beyond the note.**
+
+**6. Subsumption is not a budget.** A state covered by one already explored at
+the same node (`HeapState::leq`) is skipped and counted in
+`Exploration::subsumed`, and costs no `paths` budget. That is what ends a loop
+whose state stops changing: the second arrival at the head carries more
+constraints than the first and is covered by it, so a loop like `while (n != 0)`
+finishes with `complete() == true`. A loop whose state changes every iteration —
+a counter — is not covered, and only `unroll` stops it. The two tests that pin
+this are `a_loop_whose_state_does_not_change_…` and
+`a_counting_loop_is_unrolled_…`.
+
+**7. Silence is visible, and loops make it common.** A counting loop to 100
+under `unroll = 3` reaches no exit at all: every path was cut first, and the
+only evidence is `Exploration::truncations`. That is the posture working as
+§7 says, and it is why a checker must carry the truncations into its findings
+(`Approximation::SearchTruncated`, §6) rather than treat an empty result as a
+clean one. The variant itself is added in step 3, with the first checker that
+needs it.
+
+**8. Budgets are runtime values.** `Budgets { paths, unroll }`, defaulting to
+`Effort::Low` and three visits, not const generics like `Disjunctive`'s bound.
+No path yet carries `--effort` from the command line to a checker, since
+`Checker::analyze` takes no configuration (`CLI.md` §4 is unbuilt); checkers
+use `Budgets::default()` until it does.
+
+**9. The heap's `assume` shared the scalar domain's gap.** A bare `prune c`
+checked the value and recorded nothing. Fixed the same way, with a test in
+`tests/explore.rs`; see `qed-absint/bug_summaries/003`.
+
+---
+
+**What steps 3–6 decided, beyond the note.** Numbered on from above.
+
+**10. The domain reports faults; checkers only name them.** `HeapAnalysis::step`
+returns the successor states *and* the bugs found on the way (`Fault`). A fatal
+fault ends the path in the domain, not in a checker, because a path that has
+faulted must not continue whether or not anyone is listening — a second
+dereference after a null one is not a second bug. Uninitialized reads are the
+non-fatal kind. A checker decides the issue type, the wording and the trace.
+
+**11. A summary is plain data in a canonical numbering.** Not a `HeapState`:
+a summary outlives the run and must compare equal when nothing changed, so that
+"did this change?" is answerable. Values are renumbered by a deterministic walk
+from the inputs, labels are strings (an interned id means nothing in the next
+run), and every list has a fixed order. The same procedure analyzed twice gives
+the same bytes (`summaries_are_the_same_across_independent_runs`). Applying a
+summary is the frame rule by substitution — match the inputs, check the
+obligations, write the postcondition — and is in `summary.rs`.
+
+**12. An obligation is not a range.** Dereferencing something the caller
+supplied records `MustBeValid`, and *not* `!= 0` in the spec's precondition. If
+non-nullness were a range, a caller passing literal null would find the spec
+inapplicable and the bug would vanish; as an obligation, the caller meets it
+and the bug is found at the call. The implied non-nullness is kept separately
+(`dereferenced`) and used only to refute: after a pointer is followed, a path
+that makes it null is infeasible. This one distinction is the difference
+between a summary that describes the program and one that describes runs that
+cannot happen — *dereference, then null-check* is everywhere in C, and the
+first version of this reported every caller of every such function.
+
+**13. Narrowing a followed pointer to null is refuted everywhere it can occur:**
+a `prune`, *and* applying a callee's precondition. The second was missed and was
+the second source of the same false positive.
+
+**14. Types are how pointers are told from integers.** `BinOp` is untyped, so
+`p + 8` and `n + 8` look the same. The IR types every load, store, cast and
+call result, so those mark values as pointers; pointer arithmetic then produces
+a fresh value, non-null if its base was, linked back to the base by an `Origin`
+edge. Without the link, `s = sh + hdrlen; return s;` — every length-prefixed
+buffer — leaks `sh`. With it, reachability, use-after-free and release all see
+through the offset. A release of a derived pointer releases what it came from.
+
+**15. A comparison remembers what it compared.** `if (a == NULL || b == NULL)`
+is lowered by storing each comparison into a boolean and testing the boolean.
+Without the link the test narrows the boolean and nothing else, and the guard on
+`b` never reaches the path condition. This is `domains::scalar`'s `LoadLinks`,
+for the heap's values.
+
+**16. A narrowing cast keeps a value that fits.** `return false;` is the cast of
+`0` to a one-bit type. Discarding what is known of it made a callee's null case
+return "unknown", indistinguishable from its other cases.
+
+**17. Storage kept at a symbolic index counts as escaped.** Two symbolic indices
+are never unified, so `a[n] = malloc()` followed by `free(a[i])` in a cleanup
+loop cannot be matched. Reporting a leak there would be an error of our own
+making; treating the allocation as reachable costs a missed leak instead. This
+is §7's "arrays are element-wise or nothing", with its consequence for leaks
+stated.
+
+**18. An unknown call forgets what it could have written** — the contents of
+everything reachable from its arguments and every global — and the allocations
+among them are no longer reported as leaked, since it may have stored or freed
+them. This replaces MOD/REF, as `ROADMAP.md` §3 argued it would.
+
+**19. `free(p)` of a maybe-null `p` is two paths.** The null one does nothing;
+the other carries the obligation. Otherwise every caller that might pass the
+null `free` is defined to accept is accused of passing it.
+
+**20. A failed allocation is a path, and is classified.** `__qed_alloc` forks
+into granted and refused, so an unchecked `malloc` is a null dereference on the
+refused path. A null on a path where an allocation failed — including one that
+arrives as a literal `NULL` returned by a callee when `malloc` failed — is
+reported as `unchecked-allocation`, a separate issue type, so a codebase whose
+allocator aborts can switch it off without losing a null that is the program's
+own. Each spec carries whether it describes such a path, because the failed
+allocation itself is not reachable from anything a caller sees. Where a site is
+reached both with and without a failure, the report is the one without: it is
+the stronger claim.
+
+**21. A checker must not rewrite an identical summary.** The driver decides a
+recursive component has stabilized by whether anything was *written* in a round.
+The first version wrote every time, so cJSON's `parse_value` / `parse_object` /
+`parse_array` iterated to the round cap — forty-odd re-analyses of procedures
+taking a second each, 58 s against 10 s. Compare, then write.
+
+**22. Subsumption compares cached canonical forms.** Canonicalizing is the
+expensive half of `leq`. At a hundred paths per node, canonicalizing both sides
+of every comparison was the whole cost; each state is now canonicalized once.
+
+**23. The exploration budget is `High` for this checker.** Every allocation
+forks and so does every branch; ten alternatives at a join is exhausted by a
+function with four allocations. The bound counts steps, never time (rule 4), so
+raising it changes the answer identically everywhere. Truncations reach the
+finding as `Approximation::SearchTruncated`.
+
+**24. `return &local` is evaluated before the scope ends.** It is lowered as
+`exit_scope; ret &x`, and evaluating `&x` after the scope ended names a fresh
+cell rather than the one just invalidated, so the dangling address was
+invisible. The exploration engine evaluates the return expression before the
+node's trailing scope metadata runs.
+

@@ -1,3 +1,28 @@
 corpus:      sds
-findings:    0
-by default:  0
+findings:    20
+by default:  20
+
+by issue type:
+    17  unchecked-allocation
+     3  memory-leak
+
+  sds.c:860:32                 memory-leak              sdssplitlen
+  sds.c:906:24                 unchecked-allocation     sdscatrepr
+  sds.c:907:24                 unchecked-allocation     sdscatrepr
+  sds.c:908:24                 unchecked-allocation     sdscatrepr
+  sds.c:909:24                 unchecked-allocation     sdscatrepr
+  sds.c:910:24                 unchecked-allocation     sdscatrepr
+  sds.c:920:12                 unchecked-allocation     sdscatrepr
+  sds.c:999:35                 unchecked-allocation     sdssplitargs
+  sds.c:1013:35                unchecked-allocation     sdssplitargs
+  sds.c:1023:35                unchecked-allocation     sdssplitargs
+  sds.c:1028:35                unchecked-allocation     sdssplitargs
+  sds.c:1038:35                unchecked-allocation     sdssplitargs
+  sds.c:1056:35                unchecked-allocation     sdssplitargs
+  sds.c:1064:13                unchecked-allocation     sdssplitargs
+  sds.c:1109:16                memory-leak              sdsjoin
+  sds.c:1113:16                unchecked-allocation     sdsjoin
+  sds.c:1114:33                unchecked-allocation     sdsjoin
+  sds.c:1121:16                memory-leak              sdsjoinsds
+  sds.c:1125:16                unchecked-allocation     sdsjoinsds
+  sds.c:1126:33                unchecked-allocation     sdsjoinsds

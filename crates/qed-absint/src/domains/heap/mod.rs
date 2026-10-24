@@ -4,9 +4,10 @@
 //! Build-order step 7 and roadmap wave 1. `docs/HEAP.md` is the design note
 //! this implements; read it first, and read its §8 for the order the pieces
 //! land in. **This module is step 1 of that order** — the representation, and
-//! the transfer function for `load`, `store`, `prune` and scope metadata. There
-//! is no exploration engine yet (step 2), no allocation and so no
-//! `use-after-free` (step 3), and no summaries or abduction (step 4).
+//! the transfer function for `load`, `store`, `prune` and scope metadata. The
+//! exploration engine that drives it is [`explore`](crate::explore) (step 2).
+//! There is no allocation and so no `use-after-free` (step 3), and no
+//! summaries or abduction (step 4).
 //!
 //! # What it buys on the first day
 //!
@@ -73,16 +74,20 @@
 
 pub mod absval;
 pub mod attrs;
+pub mod fault;
 pub mod graph;
+pub mod summary;
 
 pub use absval::{AbsVal, AbsValGen};
-pub use attrs::{Attr, AttrKey, Attrs, InvalidReason};
+pub use attrs::{AllocKind, Attr, AttrKey, Attrs, InvalidReason};
+pub use fault::{Fault, FaultKind};
 pub use graph::{Access, Edges, Graph};
+pub use summary::{Callees, HeapSummary, NoCallees, Portable, Spec};
 
 use crate::combinators::InvertedMap;
 use crate::domain::LatticeValue;
 use crate::domains::scalar::{Place, ScalarValue};
-use qed_ir::{Const, Exp, Instr, Loc, Metadata, Pvar, TyKind};
+use qed_ir::{BinOp, Const, Exp, Instr, Loc, Metadata, Procname, Pvar, PvarKind, TyKind, UnOp};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -122,6 +127,65 @@ pub struct HeapState<V: ScalarValue> {
     graph: Graph,
     attrs: AttrMap,
     path: PathCond<V>,
+    /// What the procedure has needed from its caller so far.
+    provenance: Provenance,
+}
+
+/// The precondition, built as execution discovers what it needed.
+///
+/// `docs/HEAP.md` §5. Execution proceeds over the post-state; when it reaches
+/// for an edge that is not there it adds the edge to the current state *and*
+/// records the same edge here, as what the caller must have supplied. The
+/// precondition is finished when the procedure exits.
+///
+/// Only values the caller could have supplied are abducible: the cells of
+/// formals and globals, and whatever is reached from them. An edge out of a
+/// local variable that nothing wrote is an uninitialized read, not a demand on
+/// the caller.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Provenance {
+    /// The edges the caller must have provided.
+    graph: Graph,
+    /// Obligations: [`Attr::MustBeValid`] on values the procedure dereferenced.
+    attrs: AttrMap,
+    /// The cell of each formal or global the procedure touched.
+    inputs: imbl::HashMap<Pvar, AbsVal>,
+    /// Values that came from the caller rather than from this procedure.
+    abducible: imbl::HashSet<AbsVal>,
+    /// Addresses this procedure stored through. A caller needs to know which
+    /// of its cells were written, so that "uninitialized" is cleared on them.
+    written: imbl::HashSet<AbsVal>,
+    /// Values this procedure has dereferenced without knowing they were
+    /// non-null.
+    ///
+    /// Not a precondition, and kept out of the path condition on purpose.
+    /// Following a pointer implies it is not null — the program would already
+    /// have faulted — so a later `prune p == 0` is an infeasible path and must
+    /// be refuted, or the summary would describe a run that cannot happen
+    /// (*dereference, then null-check* is everywhere in C). But if the implied
+    /// `p != 0` were written into the path condition it would become part of the
+    /// spec's precondition, and a caller passing literal null would find the
+    /// spec inapplicable instead of finding the bug.
+    dereferenced: imbl::HashSet<AbsVal>,
+    /// Values known to be pointers, from the types the IR carries on loads,
+    /// stores, casts and calls.
+    ///
+    /// `BinOp` is untyped, so `p + 8` and `n + 8` look the same to the domain.
+    /// They are not: a pointer plus an offset is non-null if the pointer was
+    /// and points into whatever it did, while integer arithmetic is just
+    /// arithmetic. The types are the only honest way to tell, and they are
+    /// there to be read.
+    pointers: imbl::HashSet<AbsVal>,
+    /// For a value computed by a comparison, the comparison.
+    ///
+    /// `if (a == NULL || b == NULL)` is lowered through a temporary: the
+    /// comparison is stored into a boolean and the boolean is what gets tested.
+    /// Without this link the test narrows the boolean and nothing else, the
+    /// fact that `b != NULL` never reaches the path condition, and a callee that
+    /// guards its argument that way appears to dereference it unguarded — which
+    /// is a false positive for every caller that passes a null it checked. The
+    /// scalar domain's `LoadLinks` is the same repair for loads.
+    comparisons: imbl::HashMap<AbsVal, (BinOp, AbsVal, AbsVal)>,
 }
 
 impl<V: ScalarValue> HeapState<V> {
@@ -138,6 +202,7 @@ impl<V: ScalarValue> HeapState<V> {
             graph: Graph::new(),
             attrs: AttrMap::new(),
             path: PathCond::top(),
+            provenance: Provenance::default(),
         }
     }
 
@@ -170,6 +235,83 @@ impl<V: ScalarValue> HeapState<V> {
 
     pub fn stack_bindings(&self) -> impl Iterator<Item = (&Place, &AbsVal)> {
         self.stack.iter()
+    }
+
+    /// Every address with an edge out of it, and where the edges go.
+    pub fn graph(&self) -> &Graph {
+        &self.graph
+    }
+
+    /// Every address with an attribute.
+    pub fn attr_map(&self) -> &AttrMap {
+        &self.attrs
+    }
+
+    /// Whether `value` came from the caller.
+    pub fn is_abducible(&self, value: AbsVal) -> bool {
+        self.provenance.abducible.contains(&value)
+    }
+
+    /// Every value the rest of the program can still reach when the procedure
+    /// returns `returned`: through the return value, through any global, and
+    /// through whatever the caller supplied.
+    ///
+    /// A formal's own cell is not among the roots — it is the procedure's
+    /// frame, and a pointer left only there is gone when the frame is. This is
+    /// the set an allocation must be in not to have leaked.
+    pub fn escapes(&self, returned: Option<AbsVal>) -> std::collections::HashSet<AbsVal> {
+        let frame: std::collections::HashSet<AbsVal> = self
+            .provenance
+            .inputs
+            .iter()
+            .filter(|(pvar, _)| pvar.kind == PvarKind::Formal)
+            .map(|(_, address)| *address)
+            .collect();
+
+        let mut roots: Vec<AbsVal> = returned.into_iter().collect();
+        roots.extend(self.stack.iter().filter_map(|(place, value)| match place {
+            Place::Var(pvar) if pvar.kind == PvarKind::Global => Some(*value),
+            _ => None,
+        }));
+        roots.extend(self.provenance.abducible.iter().filter(|v| !frame.contains(v)));
+        // Storage kept in an array at an index this domain cannot pin down may
+        // be released through a *different* symbolic index — `a[n] = malloc()`
+        // here, `free(a[i])` in a cleanup loop — and two symbolic indices are
+        // never unified. Reporting it as leaked would be a false positive of
+        // our own making, so it counts as escaped. `HEAP.md` §7: arrays are
+        // element-wise or nothing, and for leaks the cost is a missed finding
+        // rather than a wrong one only if it is treated this way.
+        for edges in self.graph.values() {
+            for (access, target) in edges.iter() {
+                if let Access::Index(index) = access
+                    && self.constraint(*index).as_constant().is_none()
+                {
+                    roots.push(*target);
+                }
+            }
+        }
+
+        let mut seen: std::collections::HashSet<AbsVal> = std::collections::HashSet::new();
+        let mut pending = roots;
+        while let Some(next) = pending.pop() {
+            if !seen.insert(next) {
+                continue;
+            }
+            if let Some(edges) = self.graph.get(&next) {
+                pending.extend(edges.values().copied());
+            }
+        }
+        seen
+    }
+
+    /// Whether this procedure stored through `address`.
+    pub fn was_written(&self, address: AbsVal) -> bool {
+        self.provenance.written.contains(&address)
+    }
+
+    /// The obligations recorded so far, as the precondition's attributes.
+    pub fn obligation(&self, value: AbsVal) -> Option<&Attrs> {
+        self.provenance.attrs.get(&value)
     }
 
     /// Whether `a` and `b` are the same value because both are pinned to the
@@ -258,6 +400,125 @@ impl<V: ScalarValue> HeapState<V> {
         }
     }
 
+    /// Remember the cell of a formal or global, so a summary can name it.
+    fn input(&self, pvar: Pvar, address: AbsVal) -> HeapState<V> {
+        HeapState {
+            provenance: Provenance {
+                inputs: self.provenance.inputs.update(pvar, address),
+                abducible: self.provenance.abducible.update(address),
+                ..self.provenance.clone()
+            },
+            ..self.clone()
+        }
+    }
+
+    /// Record that the caller must have supplied `base --access--> target`.
+    fn demand_edge(&self, base: AbsVal, access: Access, target: AbsVal) -> HeapState<V> {
+        let edges = self
+            .provenance
+            .graph
+            .get(&base)
+            .cloned()
+            .unwrap_or_default()
+            .update(access, target);
+        HeapState {
+            provenance: Provenance {
+                graph: self.provenance.graph.update(base, edges),
+                abducible: self.provenance.abducible.update(target),
+                ..self.provenance.clone()
+            },
+            ..self.clone()
+        }
+    }
+
+    /// Record an obligation on the caller, unless one is already recorded.
+    fn demand_valid(&self, value: AbsVal, obligation: Attr) -> HeapState<V> {
+        if self
+            .provenance
+            .attrs
+            .get(&value)
+            .is_some_and(|attrs| attrs.has(AttrKey::MustBeValid))
+        {
+            return self.clone();
+        }
+        let attrs = self
+            .provenance
+            .attrs
+            .get(&value)
+            .cloned()
+            .unwrap_or_default()
+            .set(obligation);
+        HeapState {
+            provenance: Provenance {
+                attrs: self.provenance.attrs.update(value, attrs),
+                ..self.provenance.clone()
+            },
+            ..self.clone()
+        }
+    }
+
+    /// `value` has been followed as a pointer, so on any path that got here it
+    /// is not null.
+    fn mark_dereferenced(&self, value: AbsVal) -> HeapState<V> {
+        HeapState {
+            provenance: Provenance {
+                dereferenced: self.provenance.dereferenced.update(value),
+                ..self.provenance.clone()
+            },
+            ..self.clone()
+        }
+    }
+
+    fn mark_pointer(&self, value: AbsVal) -> HeapState<V> {
+        if self.provenance.pointers.contains(&value) {
+            return self.clone();
+        }
+        HeapState {
+            provenance: Provenance {
+                pointers: self.provenance.pointers.update(value),
+                ..self.provenance.clone()
+            },
+            ..self.clone()
+        }
+    }
+
+    fn define_comparison(&self, value: AbsVal, op: BinOp, lhs: AbsVal, rhs: AbsVal) -> HeapState<V> {
+        HeapState {
+            provenance: Provenance {
+                comparisons: self.provenance.comparisons.update(value, (op, lhs, rhs)),
+                ..self.provenance.clone()
+            },
+            ..self.clone()
+        }
+    }
+
+    fn comparison(&self, value: AbsVal) -> Option<(BinOp, AbsVal, AbsVal)> {
+        self.provenance.comparisons.get(&value).copied()
+    }
+
+    fn is_pointer(&self, value: AbsVal) -> bool {
+        self.provenance.pointers.contains(&value)
+    }
+
+    fn mark_written(&self, address: AbsVal) -> HeapState<V> {
+        HeapState {
+            provenance: Provenance {
+                written: self.provenance.written.update(address),
+                ..self.provenance.clone()
+            },
+            ..self.clone()
+        }
+    }
+
+    /// Forget the edges out of `address`: a callee we know nothing about may
+    /// have overwritten any of them.
+    fn forget_contents(&self, address: AbsVal) -> HeapState<V> {
+        HeapState {
+            graph: self.graph.without(&address),
+            ..self.clone()
+        }
+    }
+
     /// Narrow what is known about `value` to `constraint`.
     pub fn constrain(&self, value: AbsVal, constraint: V) -> HeapState<V> {
         HeapState {
@@ -301,7 +562,14 @@ impl<V: ScalarValue> HeapState<V> {
         self.canonical().leq_canonical(&rhs.canonical())
     }
 
-    fn leq_canonical(&self, rhs: &HeapState<V>) -> bool {
+    /// [`leq`](Self::leq) for two states that are already
+    /// [canonical](Self::canonical).
+    ///
+    /// Canonicalizing is the expensive half of the comparison, and an
+    /// exploration compares each new state against many it has seen. Doing the
+    /// renumbering once per state rather than once per pair is the difference
+    /// between linear and quadratic work at a hundred paths per node.
+    pub fn leq_canonical(&self, rhs: &HeapState<V>) -> bool {
         for (place, value) in rhs.stack.iter() {
             if self.stack.get(place) != Some(value) {
                 return false;
@@ -328,7 +596,10 @@ impl<V: ScalarValue> HeapState<V> {
                 }
             }
         }
-        self.path.leq(&rhs.path)
+        // Two states with the same memory but different demands on the caller
+        // are different specifications; dropping one for the other would lose a
+        // summary disjunct.
+        self.provenance == rhs.provenance && self.path.leq(&rhs.path)
     }
 
     /// This state with its abstract values renumbered by shape, so that two
@@ -387,6 +658,44 @@ impl<V: ScalarValue> HeapState<V> {
                 .fold(PathCond::top(), |acc, (value, constraint)| {
                     acc.insert(rename(value), constraint.clone())
                 }),
+            provenance: Provenance {
+                graph: self
+                    .provenance
+                    .graph
+                    .iter()
+                    .map(|(base, edges)| {
+                        let edges: Edges = edges
+                            .iter()
+                            .map(|(access, target)| {
+                                (rename_access(*access, &rename), rename(target))
+                            })
+                            .collect();
+                        (rename(base), edges)
+                    })
+                    .collect(),
+                attrs: self
+                    .provenance
+                    .attrs
+                    .iter()
+                    .map(|(value, attrs)| (rename(value), attrs.clone()))
+                    .collect(),
+                inputs: self
+                    .provenance
+                    .inputs
+                    .iter()
+                    .map(|(pvar, value)| (*pvar, rename(value)))
+                    .collect(),
+                abducible: self.provenance.abducible.iter().map(&rename).collect(),
+                written: self.provenance.written.iter().map(&rename).collect(),
+                dereferenced: self.provenance.dereferenced.iter().map(&rename).collect(),
+                pointers: self.provenance.pointers.iter().map(&rename).collect(),
+                comparisons: self
+                    .provenance
+                    .comparisons
+                    .iter()
+                    .map(|(value, (op, lhs, rhs))| (rename(value), (*op, rename(lhs), rename(rhs))))
+                    .collect(),
+            },
         }
     }
 
@@ -428,6 +737,14 @@ impl<V: ScalarValue> HeapState<V> {
             .keys()
             .chain(self.attrs.keys())
             .chain(self.path.iter().map(|(value, _)| value))
+            .chain(self.provenance.graph.keys())
+            .chain(self.provenance.attrs.keys())
+            .chain(self.provenance.inputs.values())
+            .chain(self.provenance.abducible.iter())
+            .chain(self.provenance.written.iter())
+            .chain(self.provenance.dereferenced.iter())
+            .chain(self.provenance.pointers.iter())
+            .chain(self.provenance.comparisons.keys())
             .filter(|value| !renaming.contains_key(value))
             .copied()
             .collect();
@@ -445,6 +762,7 @@ impl<V: ScalarValue> HeapState<V> {
         match access {
             Access::Field(ty, field) => (0, ty.0.index(), field.0.index(), 0, 0),
             Access::Deref => (1, 0, 0, 0, 0),
+            Access::Origin => (4, 0, 0, 0, 0),
             Access::Index(index) => match self.constraint(index).as_constant() {
                 Some(constant) => (2, 0, 0, constant, 0),
                 None => (3, 0, 0, 0, index.index()),
@@ -471,10 +789,124 @@ fn assign(value: AbsVal, renaming: &mut HashMap<AbsVal, AbsVal>, next: &mut u32)
     }
 }
 
+/// The values an integer type of this width and signedness can hold.
+fn int_range(signed: bool, bits: u16) -> (i128, i128) {
+    if bits <= 1 {
+        return (0, 1);
+    }
+    let bits = u32::from(bits.min(64));
+    if signed {
+        (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+    } else {
+        (0, (1i128 << bits) - 1)
+    }
+}
+
 fn rename_access(access: Access, rename: &impl Fn(&AbsVal) -> AbsVal) -> Access {
     match access {
         Access::Index(index) => Access::Index(rename(&index)),
         other => other,
+    }
+}
+
+// ----------------------------------------------------------------- StepResult
+
+/// What one instruction did to one state.
+///
+/// A list of successors rather than one, because an allocation forks the path
+/// and a summary application forks it once per disjunct. An empty list is a
+/// path that ended, either refuted or faulted.
+#[derive(Clone, Debug)]
+pub struct StepResult<V: ScalarValue> {
+    pub next: Vec<HeapState<V>>,
+    /// Bugs found. A fatal one is why `next` is empty; a non-fatal one is
+    /// reported and the path goes on.
+    pub faults: Vec<Fault>,
+}
+
+impl<V: ScalarValue> Default for StepResult<V> {
+    fn default() -> Self {
+        StepResult {
+            next: Vec::new(),
+            faults: Vec::new(),
+        }
+    }
+}
+
+impl<V: ScalarValue> StepResult<V> {
+    fn continuing(state: HeapState<V>, faults: Vec<Fault>) -> StepResult<V> {
+        StepResult {
+            next: vec![state],
+            faults,
+        }
+    }
+
+    fn faulted(faults: Vec<Fault>) -> StepResult<V> {
+        StepResult {
+            next: Vec::new(),
+            faults,
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Intrinsic
+
+/// The tier-3 vocabulary of `docs/MODELS.md`: calls the heap domain gives a
+/// meaning to, so that `malloc` can be written as ordinary IR that uses them.
+///
+/// The hard-coded surface is deliberately this small. Everything else is a
+/// `.qed` model, which is editable without a release.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Intrinsic {
+    /// `__qed_alloc(size)` — fresh storage with no contents, or null.
+    Alloc,
+    /// `__qed_open()` — a fresh resource handle, or null.
+    Open,
+    /// `__qed_free(p)` — release storage; a no-op on null.
+    Free,
+    /// `__qed_close(p)` — release a resource; null is a bug.
+    Close,
+    /// `__qed_init(p)` — the storage `p` points at now has contents.
+    Init,
+    /// `__qed_nondet()` — an unconstrained value.
+    Nondet,
+    /// `__qed_assume(cond)` — refine, with no source-level branch.
+    Assume,
+}
+
+impl Intrinsic {
+    /// The intrinsic a callee expression names, if it names one.
+    ///
+    /// An unrecognised `__qed_` name is *not* an intrinsic and falls through to
+    /// the unknown-call path — `docs/MODELS.md` §3: a name this domain does not
+    /// know degrades to "unknown call", never to an error, so one model body
+    /// can serve domains that read different intrinsics.
+    pub fn of(callee: &Exp) -> Option<Intrinsic> {
+        let Exp::Const(Const::Fun(name)) = callee else {
+            return None;
+        };
+        if name.class.is_some() {
+            return None;
+        }
+        match name.name.as_str() {
+            "__qed_alloc" => Some(Intrinsic::Alloc),
+            "__qed_open" => Some(Intrinsic::Open),
+            "__qed_free" => Some(Intrinsic::Free),
+            "__qed_close" => Some(Intrinsic::Close),
+            "__qed_init" => Some(Intrinsic::Init),
+            "__qed_nondet" => Some(Intrinsic::Nondet),
+            "__qed_assume" => Some(Intrinsic::Assume),
+            _ => None,
+        }
+    }
+
+    /// How many arguments the intrinsic reads. A call with fewer is malformed
+    /// and treated as unknown rather than indexed out of bounds.
+    pub fn arity(self) -> usize {
+        match self {
+            Intrinsic::Free | Intrinsic::Close | Intrinsic::Init | Intrinsic::Assume => 1,
+            Intrinsic::Alloc | Intrinsic::Open | Intrinsic::Nondet => 0,
+        }
     }
 }
 
@@ -485,12 +917,13 @@ fn rename_access(access: Access, rename: &impl Fn(&AbsVal) -> AbsVal) -> Access 
 /// Not a [`TransferFunctions`](crate::TransferFunctions) implementation, and
 /// not by oversight: that trait's `Domain` must be an `AbstractDomain`, which
 /// this deliberately is not (see the module docs). The engine meant to drive
-/// these methods is `explore.rs`, `docs/HEAP.md` §8 step 2; until it exists a
-/// caller walks a path itself, which is what `tests/heap.rs` does.
+/// these methods is [`explore`](crate::explore), `docs/HEAP.md` §8 step 2.
+/// `tests/heap.rs` still walks a named path itself, which is the right tool
+/// for a test that wants exactly one.
 ///
 /// One instance per procedure analysis. It owns the [`AbsValGen`], so an
 /// `AbsVal` means the same thing in every state the analysis holds at once.
-pub struct HeapAnalysis<V> {
+pub struct HeapAnalysis<V, C = NoCallees> {
     generator: AbsValGen,
     /// Literals already given a value, so that two occurrences of `0` are the
     /// same abstract value.
@@ -500,20 +933,30 @@ pub struct HeapAnalysis<V> {
     /// what lets [`Access::Index`] resolve `a[1]` written in two places to one
     /// edge.
     literals: RefCell<HashMap<i128, AbsVal>>,
+    /// What each callee did to memory, when it is known.
+    callees: C,
     marker: PhantomData<fn() -> V>,
 }
 
-impl<V: ScalarValue> Default for HeapAnalysis<V> {
+impl<V: Portable> Default for HeapAnalysis<V, NoCallees> {
     fn default() -> Self {
         HeapAnalysis::new()
     }
 }
 
-impl<V: ScalarValue> HeapAnalysis<V> {
-    pub fn new() -> HeapAnalysis<V> {
+impl<V: Portable> HeapAnalysis<V, NoCallees> {
+    pub fn new() -> HeapAnalysis<V, NoCallees> {
+        HeapAnalysis::with_callees(NoCallees)
+    }
+}
+
+impl<V: Portable, C: Callees> HeapAnalysis<V, C> {
+    /// An analysis that applies `callees`' summaries at call sites.
+    pub fn with_callees(callees: C) -> HeapAnalysis<V, C> {
         HeapAnalysis {
             generator: AbsValGen::new(),
             literals: RefCell::new(HashMap::new()),
+            callees,
             marker: PhantomData,
         }
     }
@@ -569,7 +1012,27 @@ impl<V: ScalarValue> HeapAnalysis<V> {
             Some(target) => (state, target),
             None => {
                 let target = self.generator.fresh();
-                (state.set_edge(base, access, target), target)
+                let abducing = state.is_abducible(base);
+                let mut state = state.set_edge(base, access, target);
+                if abducing {
+                    // The other half of abduction: the caller must have
+                    // supplied this edge, so the precondition says so.
+                    state = state.demand_edge(base, access, target);
+                }
+                // The fields of a cell nothing has written are themselves
+                // unwritten. Array elements are not: a loop that fills `a[i]`
+                // for a symbolic `i` would otherwise leave every later `a[j]`
+                // looking uninitialized, and the checker would report the
+                // idiom it is least able to see through.
+                if matches!(access, Access::Field(..))
+                    && let Some(attr) = state
+                        .attrs(base)
+                        .and_then(|attrs| attrs.get(AttrKey::Uninitialized))
+                        .cloned()
+                {
+                    state = state.set_attr(target, attr);
+                }
+                (state, target)
             }
         }
     }
@@ -618,8 +1081,45 @@ impl<V: ScalarValue> HeapAnalysis<V> {
             Exp::BinOp(op, lhs, rhs) => {
                 let (state, lhs) = self.eval(state, lhs);
                 let (state, rhs) = self.eval(state, rhs);
-                let computed = V::binop(*op, &state.constraint(lhs), &state.constraint(rhs));
-                self.derived(state, computed)
+                // `p + n` and `p - n`, with exactly one side a pointer, is
+                // pointer arithmetic: the result points into whatever `p` did,
+                // is non-null if `p` was, and says nothing an interval could.
+                let pointer = match (state.is_pointer(lhs), state.is_pointer(rhs), op) {
+                    (true, false, BinOp::Add | BinOp::Sub) => Some(lhs),
+                    (false, true, BinOp::Add) => Some(rhs),
+                    _ => None,
+                };
+                match pointer {
+                    Some(base) => {
+                        let result = self.generator.fresh();
+                        let constraint = if state.constraint(base).may_be(0) {
+                            V::top()
+                        } else {
+                            V::assume(BinOp::Ne, &V::top(), &V::constant(0))
+                        };
+                        let state = state
+                            .constrain(result, constraint)
+                            .set_edge(result, Access::Origin, base)
+                            .mark_pointer(result);
+                        (state, result)
+                    }
+                    None => {
+                        let computed =
+                            V::binop(*op, &state.constraint(lhs), &state.constraint(rhs));
+                        let (state, result) = self.derived(state, computed);
+                        let is_comparison = matches!(
+                            op,
+                            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                        );
+                        // A comparison that folded to a constant has nothing
+                        // left to remember.
+                        if is_comparison && state.constraint(result).as_constant().is_none() {
+                            (state.define_comparison(result, *op, lhs, rhs), result)
+                        } else {
+                            (state, result)
+                        }
+                    }
+                }
             }
 
             // A cast preserves the value unless it can lose bits. A pointer
@@ -629,7 +1129,28 @@ impl<V: ScalarValue> HeapAnalysis<V> {
             Exp::Cast(ty, operand) => {
                 let (state, value) = self.eval(state, operand);
                 match ty.kind() {
-                    TyKind::Int(int) if int.bits < 64 => (state, self.generator.fresh()),
+                    // A narrowing cast keeps a value that already fits. Losing it
+                    // here costs more than it looks: `return false;` is a cast
+                    // of the literal zero to the boolean type, and a callee
+                    // whose null case returns "unknown" instead of zero cannot
+                    // be told apart from its other cases by anyone who tests the
+                    // result.
+                    TyKind::Int(int) if int.bits < 64 => {
+                        let (lo, hi) = int_range(int.signed, int.bits);
+                        let known = state.constraint(value);
+                        let fits = !known.to_ranges().is_empty()
+                            && known.to_ranges().iter().all(|(low, high)| {
+                                matches!((low, high), (Some(low), Some(high)) if *low >= lo && *high <= hi)
+                            });
+                        if fits {
+                            (state, value)
+                        } else {
+                            let narrowed = self.generator.fresh();
+                            let range = V::from_ranges(&[(Some(lo), Some(hi))]);
+                            (state.constrain(narrowed, range), narrowed)
+                        }
+                    }
+                    TyKind::Ptr(_) => (state.mark_pointer(value), value),
                     _ => (state, value),
                 }
             }
@@ -650,9 +1171,37 @@ impl<V: ScalarValue> HeapAnalysis<V> {
             Some(value) => (state, value),
             None => {
                 let value = self.generator.fresh();
-                (state.bind(place, value), value)
+                let state = state.bind(place, value);
+                // A formal's or a global's cell belongs to the caller's world,
+                // not this procedure's. Remember it, so a summary can say which
+                // variable it is talking about and so what hangs off it counts
+                // as something the caller supplied.
+                let state = match place {
+                    Place::Var(pvar)
+                        if matches!(pvar.kind, PvarKind::Formal | PvarKind::Global) =>
+                    {
+                        state.input(pvar, value)
+                    }
+                    _ => state,
+                };
+                (state, value)
             }
         }
+    }
+
+    /// Every value `value` was computed from, transitively.
+    fn origins(&self, state: &HeapState<V>, value: AbsVal) -> Vec<AbsVal> {
+        let mut out = Vec::new();
+        let mut pending = vec![value];
+        while let Some(next) = pending.pop() {
+            if let Some(target) = state.target(next, Access::Origin)
+                && !out.contains(&target)
+            {
+                out.push(target);
+                pending.push(target);
+            }
+        }
+        out
     }
 
     /// A fresh value standing for a computed result, constrained to what the
@@ -669,43 +1218,508 @@ impl<V: ScalarValue> HeapAnalysis<V> {
 
     // ---------------------------------------------------------- instructions
 
-    /// The abstract effect of one instruction.
+    /// The abstract effect of one instruction on one state, as a single state.
     ///
-    /// `None` means the path is refuted and stops — a `prune` whose condition
-    /// cannot hold. Under an under-approximating posture that is the only way a
-    /// path ends early, and there is no bottom element for it to become.
+    /// `None` means the path ended: a `prune` that cannot hold, or a fault.
+    /// This is the right shape for a test that walks one named path. An
+    /// instruction that forks the path (an allocation, which succeeds or does
+    /// not) yields only its first outcome here; [`step`](Self::step) yields all
+    /// of them, and is what the exploration engine calls.
     pub fn exec_instr(&self, state: HeapState<V>, instr: &Instr) -> Option<HeapState<V>> {
+        self.step(state, instr).next.into_iter().next()
+    }
+
+    /// Everything one instruction can do to one state.
+    ///
+    /// Several successor states when the instruction forks the path, none when
+    /// the path ends, and any faults found on the way. A fatal fault is why
+    /// `next` is empty; a non-fatal one is reported and the path continues.
+    pub fn step(&self, state: HeapState<V>, instr: &Instr) -> StepResult<V> {
         match instr {
-            Instr::Load { id, exp, .. } => {
+            Instr::Load { id, exp, ty, loc } => {
+                let (state, faults) = self.guard(state, exp, true, *loc);
+                let Some(state) = state else {
+                    return StepResult::faulted(faults);
+                };
                 let (state, address) = self.eval(state, exp);
                 let (state, value) = self.access(state, address, Access::Deref);
-                Some(state.bind(Place::Temp(*id), value))
+                let state = if matches!(ty.kind(), TyKind::Ptr(_)) {
+                    state.mark_pointer(value)
+                } else {
+                    state
+                };
+                StepResult::continuing(state.bind(Place::Temp(*id), value), faults)
             }
 
-            Instr::Store { lhs, rhs, .. } => {
+            Instr::Store { lhs, rhs, ty, loc } => {
+                let (state, faults) = self.guard(state, lhs, false, *loc);
+                let Some(state) = state else {
+                    return StepResult::faulted(faults);
+                };
                 let (state, address) = self.eval(state, lhs);
                 let (state, value) = self.eval(state, rhs);
+                let state = if matches!(ty.kind(), TyKind::Ptr(_)) {
+                    state.mark_pointer(value)
+                } else {
+                    state
+                };
                 let state = state.set_edge(address, Access::Deref, value);
-                // The cell has contents now, whatever it had before.
-                Some(state.clear_attr(address, AttrKey::Uninitialized))
+                let state = state.mark_written(address);
+                // The cell has contents now, and so do the fields of a
+                // structure written whole.
+                StepResult::continuing(self.initialized(state, address), faults)
             }
 
             Instr::Prune {
                 cond, true_branch, ..
-            } => self.assume(state, cond, *true_branch),
+            } => match self.assume(state, cond, *true_branch) {
+                Some(state) => StepResult::continuing(state, Vec::new()),
+                None => StepResult::default(),
+            },
 
-            // No model of a callee's effect on memory yet. `docs/HEAP.md` §8
-            // steps 3 and 4 are where a call gets one: first for the allocation
-            // intrinsics, then for arbitrary procedures through a summary.
-            // Until then a call is *unmodelled* — not conservatively
-            // approximated, unmodelled — which is why no checker is wired to
-            // this domain in this step, and why none should be.
-            Instr::Call { ret, .. } => Some(match ret {
-                Some(id) => state.bind(Place::Temp(*id), self.generator.fresh()),
-                None => state,
-            }),
+            Instr::Call {
+                ret,
+                ret_ty,
+                callee,
+                args,
+                loc,
+                ..
+            } => {
+                let mut result = self.call(state, *ret, callee, args, *loc);
+                // A pointer-typed result is a pointer, whatever produced it.
+                if let (Some(id), TyKind::Ptr(_)) = (ret, ret_ty.kind()) {
+                    result.next = result
+                        .next
+                        .into_iter()
+                        .map(|next| match next.binding(Place::Temp(*id)) {
+                            Some(value) => next.mark_pointer(value),
+                            None => next,
+                        })
+                        .collect();
+                }
+                result
+            }
 
-            Instr::Metadata { md, loc } => Some(self.exec_metadata(state, md, *loc)),
+            Instr::Metadata { md, loc } => {
+                StepResult::continuing(self.exec_metadata(state, md, *loc), Vec::new())
+            }
+        }
+    }
+
+    /// Check every address `exp` dereferences, and, for a read, the cell it
+    /// finally names.
+    ///
+    /// `None` for the state means a fatal fault ended the path.
+    fn guard(
+        &self,
+        state: HeapState<V>,
+        exp: &Exp,
+        read: bool,
+        loc: Loc,
+    ) -> (Option<HeapState<V>>, Vec<Fault>) {
+        let mut bases = Vec::new();
+        let mut state = self.dereferenced(state, exp, &mut bases);
+        for base in bases {
+            match self.check_valid(state, base, loc, None) {
+                Ok(next) => state = next,
+                Err(fault) => return (None, vec![fault]),
+            }
+        }
+
+        let (mut state, address) = self.eval(state, exp);
+        let mut faults = Vec::new();
+        if read
+            && let Some(attr) = state
+                .attrs(address)
+                .and_then(|attrs| attrs.get(AttrKey::Uninitialized))
+        {
+            let mut fault = Fault::new(FaultKind::UninitializedRead, loc);
+            fault.events = attr.events().into_iter().cloned().collect();
+            faults.push(fault);
+            // Once per path: the second read of the same cell is the same bug.
+            state = state.clear_attr(address, AttrKey::Uninitialized);
+        }
+        (Some(state), faults)
+    }
+
+    /// The addresses an access through `exp` dereferences on the way.
+    ///
+    /// `p->f` dereferences `p`; `s.f` dereferences nothing, since `s` is a
+    /// variable named directly. A value in address position is a pointer being
+    /// followed, a variable in address position is just a name.
+    fn dereferenced(
+        &self,
+        state: HeapState<V>,
+        exp: &Exp,
+        out: &mut Vec<AbsVal>,
+    ) -> HeapState<V> {
+        match exp {
+            Exp::Lvar(_) => state,
+            Exp::Lfield(base, ..) | Exp::Lindex(base, _) | Exp::Cast(_, base) => {
+                self.dereferenced(state, base, out)
+            }
+            other => {
+                let (state, value) = self.eval(state, other);
+                out.push(value);
+                state
+            }
+        }
+    }
+
+    /// Whether following `value` as a pointer is a bug, and if not, what the
+    /// procedure has now demanded of its caller.
+    ///
+    /// The order is the order of certainty. An address known to be released or
+    /// out of scope is a bug whatever else is true of it; one known to be
+    /// exactly zero is the null dereference; and one the caller supplied and
+    /// nothing is known about becomes an *obligation*, not a finding — the
+    /// latent case, which a caller turns into a finding if it can violate it.
+    ///
+    /// `via` is set when the access is a callee's, being applied at a call
+    /// site: the obligation then carries the callee's account of where it
+    /// dereferenced.
+    fn check_valid(
+        &self,
+        state: HeapState<V>,
+        value: AbsVal,
+        loc: Loc,
+        via: Option<(&Procname, &Attr)>,
+    ) -> Result<HeapState<V>, Fault> {
+        let mut candidates = vec![value];
+        candidates.extend(self.origins(&state, value));
+        if let Some(attr) = candidates.iter().find_map(|candidate| {
+            state
+                .attrs(*candidate)
+                .and_then(|attrs| attrs.get(AttrKey::Invalid))
+        }) {
+            let reason = attr.invalid_reason();
+            let kind = match reason {
+                Some(InvalidReason::GoneOutOfScope) => FaultKind::UseAfterScope,
+                Some(InvalidReason::AllocationFailed) => FaultKind::NullDereference,
+                _ => FaultKind::UseAfterFree,
+            };
+            let mut fault = Fault::new(kind, loc);
+            fault.reason = reason;
+            fault.events = attr.events().into_iter().cloned().collect();
+            return Err(Self::through(fault, via));
+        }
+        if let Some(constant) = state.constraint(value).as_constant() {
+            let mut fault = if constant == 0 {
+                Fault::new(FaultKind::NullDereference, loc)
+            } else {
+                let mut fault = Fault::new(FaultKind::ConstantAddress, loc);
+                fault.constant = Some(constant);
+                fault
+            };
+            fault.events = Vec::new();
+            // A null on a path where an allocation failed is, on that path, the
+            // allocation failure's doing — often through a callee that returns
+            // NULL when `malloc` does. Say so, and show the failure, so that
+            // the finding can be told apart from a pointer that is null for a
+            // reason of the program's own.
+            if constant == 0 {
+                let mut failures: Vec<_> = state
+                    .attr_map()
+                    .iter()
+                    .filter_map(|(address, attrs)| {
+                        let attr = attrs.get(AttrKey::Invalid)?;
+                        (attr.invalid_reason() == Some(InvalidReason::AllocationFailed))
+                            .then_some((address.index(), attr))
+                    })
+                    .collect();
+                failures.sort_by_key(|(index, _)| *index);
+                if let Some((_, attr)) = failures.first() {
+                    fault.reason = Some(InvalidReason::AllocationFailed);
+                    fault.events = attr.events().into_iter().cloned().collect();
+                }
+            }
+            return Err(Self::through(fault, via));
+        }
+        // What the value was computed from is being followed too.
+        let mut state = state;
+        for candidate in candidates {
+            state = state.mark_dereferenced(candidate);
+            if state.is_abducible(candidate) {
+                let obligation = match via {
+                    Some((callee, inner)) => {
+                        Attr::must_be_valid_via(loc, &callee.name.as_str(), &inner.events())
+                    }
+                    None => Attr::must_be_valid(loc),
+                };
+                state = state.demand_valid(candidate, obligation);
+            }
+        }
+        Ok(state)
+    }
+
+    fn through(mut fault: Fault, via: Option<(&Procname, &Attr)>) -> Fault {
+        if let Some((callee, inner)) = via {
+            fault.via = Some(*callee);
+            fault.via_events = inner.events().into_iter().cloned().collect();
+        }
+        fault
+    }
+
+    /// `address` and every field cell reachable from it have contents now.
+    fn initialized(&self, state: HeapState<V>, address: AbsVal) -> HeapState<V> {
+        let mut state = state;
+        let mut pending = vec![address];
+        let mut seen: Vec<AbsVal> = Vec::new();
+        while let Some(next) = pending.pop() {
+            if seen.contains(&next) {
+                continue;
+            }
+            seen.push(next);
+            state = state.clear_attr(next, AttrKey::Uninitialized);
+            if let Some(edges) = state.edges(next) {
+                for (access, target) in edges.iter() {
+                    if matches!(access, Access::Field(..)) {
+                        pending.push(*target);
+                    }
+                }
+            }
+        }
+        state
+    }
+
+    /// Every value reachable from `roots` through the graph, roots included.
+    fn reachable(&self, state: &HeapState<V>, roots: &[AbsVal]) -> Vec<AbsVal> {
+        let mut seen: Vec<AbsVal> = Vec::new();
+        let mut pending: Vec<AbsVal> = roots.to_vec();
+        while let Some(next) = pending.pop() {
+            if seen.contains(&next) {
+                continue;
+            }
+            seen.push(next);
+            if let Some(edges) = state.edges(next) {
+                pending.extend(edges.values().copied());
+            }
+        }
+        seen
+    }
+
+    // ------------------------------------------------------------------ calls
+
+    fn call(
+        &self,
+        state: HeapState<V>,
+        ret: Option<qed_ir::Ident>,
+        callee: &Exp,
+        args: &[(Exp, qed_ir::Ty)],
+        loc: Loc,
+    ) -> StepResult<V> {
+        if let Some(which) = Intrinsic::of(callee)
+            && which.arity() <= args.len()
+        {
+            return self.intrinsic(state, which, ret, args, loc);
+        }
+        if let Exp::Const(Const::Fun(name)) = callee
+            && let Some(summary) = self.callees.summary(name)
+            && !summary.specs.is_empty()
+        {
+            return self.apply(state, &summary, name, args, ret, loc);
+        }
+        StepResult::continuing(self.unknown_call(state, ret, args), Vec::new())
+    }
+
+    /// A callee with no body, no model and no summary.
+    ///
+    /// Not conservative, merely honest about what it cannot know: it may have
+    /// written anything it was handed a pointer to, anything those point to, and
+    /// any global. So the contents of all of those are forgotten (a later read
+    /// finds an unconstrained value rather than a stale one — a stale one is a
+    /// false positive waiting for a null), and the allocations among them are
+    /// no longer ours to report as leaked, since it may have stored or freed
+    /// them. What it cannot do, as far as this domain can tell, is *prove*
+    /// anything, so nothing is added.
+    fn unknown_call(
+        &self,
+        state: HeapState<V>,
+        ret: Option<qed_ir::Ident>,
+        args: &[(Exp, qed_ir::Ty)],
+    ) -> HeapState<V> {
+        let mut state = state;
+        let mut roots = Vec::new();
+        for (arg, _) in args {
+            let (next, value) = self.eval(state, arg);
+            state = next;
+            roots.push(value);
+        }
+        let globals: Vec<AbsVal> = state
+            .stack_bindings()
+            .filter_map(|(place, value)| match place {
+                Place::Var(pvar) if pvar.kind == PvarKind::Global => Some(*value),
+                _ => None,
+            })
+            .collect();
+        roots.extend(globals);
+
+        for value in self.reachable(&state, &roots) {
+            state = state
+                .clear_attr(value, AttrKey::Allocated)
+                .clear_attr(value, AttrKey::Uninitialized)
+                .forget_contents(value);
+        }
+        match ret {
+            Some(id) => state.bind(Place::Temp(id), self.generator.fresh()),
+            None => state,
+        }
+    }
+
+    fn intrinsic(
+        &self,
+        state: HeapState<V>,
+        which: Intrinsic,
+        ret: Option<qed_ir::Ident>,
+        args: &[(Exp, qed_ir::Ty)],
+        loc: Loc,
+    ) -> StepResult<V> {
+        let bind = |state: HeapState<V>, value: AbsVal| match ret {
+            Some(id) => state.bind(Place::Temp(id), value),
+            None => state,
+        };
+        match which {
+            // Fresh, disjoint storage — or null. Both outcomes are real paths,
+            // which is why `unchecked malloc` is a null dereference.
+            Intrinsic::Alloc | Intrinsic::Open => {
+                let kind = if which == Intrinsic::Alloc {
+                    AllocKind::Memory
+                } else {
+                    AllocKind::Resource
+                };
+                let nonzero = V::assume(BinOp::Ne, &V::top(), &V::constant(0));
+
+                let granted = self.generator.fresh();
+                let mut ok = state
+                    .clone()
+                    .constrain(granted, nonzero)
+                    .set_attr(granted, Attr::allocated(kind, loc));
+                if kind == AllocKind::Memory {
+                    ok = ok.set_attr(
+                        granted,
+                        Attr::uninitialized_because(loc, "allocated here, with no value"),
+                    );
+                }
+
+                let refused = self.generator.fresh();
+                let failed = state
+                    .constrain(refused, V::constant(0))
+                    .set_attr(refused, Attr::invalid(InvalidReason::AllocationFailed, loc));
+
+                StepResult {
+                    next: vec![bind(ok, granted), bind(failed, refused)],
+                    faults: Vec::new(),
+                }
+            }
+
+            Intrinsic::Free | Intrinsic::Close => {
+                let (state, value) = self.eval(state, &args[0].0);
+                let freeing = which == Intrinsic::Free;
+                // `free(NULL)` is defined to do nothing. `fclose(NULL)` is not.
+                if freeing {
+                    let known = state.constraint(value);
+                    if known.as_constant() == Some(0) {
+                        return StepResult::continuing(state, Vec::new());
+                    }
+                    // A value that might be null and has not been followed is
+                    // two paths, not one. Without the fork the obligation
+                    // "must be valid" lands on every caller, and `free(p)` is
+                    // reported for passing the null it is allowed to.
+                    if known.may_be(0) && !state.provenance.dereferenced.contains(&value) {
+                        let mut result = StepResult::default();
+                        let null = V::constant(0);
+                        let nonzero = V::assume(BinOp::Ne, &known, &V::constant(0));
+                        let was_null = state.clone().constrain(value, null);
+                        result.next.push(was_null);
+                        let released = self.release(state.constrain(value, nonzero), value, loc);
+                        result.next.extend(released.next);
+                        result.faults.extend(released.faults);
+                        return result;
+                    }
+                    return self.release(state, value, loc);
+                }
+                self.release_resource(state, value, loc)
+            }
+
+            Intrinsic::Init => {
+                let (state, value) = self.eval(state, &args[0].0);
+                StepResult::continuing(self.initialized(state, value), Vec::new())
+            }
+
+            Intrinsic::Nondet => {
+                StepResult::continuing(bind(state, self.generator.fresh()), Vec::new())
+            }
+
+            Intrinsic::Assume => match self.assume(state, &args[0].0, true) {
+                Some(state) => StepResult::continuing(state, Vec::new()),
+                None => StepResult::default(),
+            },
+        }
+    }
+
+    /// Release heap storage the path holds a non-null pointer to.
+    fn release(&self, state: HeapState<V>, value: AbsVal, loc: Loc) -> StepResult<V> {
+        self.release_as(state, value, loc, true)
+    }
+
+    /// Close a resource: null is a bug here, unlike for `free`.
+    fn release_resource(&self, state: HeapState<V>, value: AbsVal, loc: Loc) -> StepResult<V> {
+        self.release_as(state, value, loc, false)
+    }
+
+    /// Mark `value` released, and everything it was computed from.
+    ///
+    /// `free(s - header)` releases the object `s` points into. The derived
+    /// pointer is a value of its own, so releasing only it leaves the
+    /// allocation looking live, and a length-prefixed buffer freed through its
+    /// payload pointer is reported as leaked. The release keeps the
+    /// allocation's history, so a later use reads allocated → freed → used.
+    fn invalidate(
+        &self,
+        state: HeapState<V>,
+        value: AbsVal,
+        reason: InvalidReason,
+        loc: Loc,
+    ) -> HeapState<V> {
+        let mut state = state;
+        let mut targets = vec![value];
+        targets.extend(self.origins(&state, value));
+        for target in targets {
+            let prior = state
+                .attrs(target)
+                .and_then(|attrs| attrs.get(AttrKey::Allocated))
+                .map(|attr| attr.events())
+                .unwrap_or_default();
+            let invalid = Attr::invalid_after(reason, loc, &prior);
+            state = state
+                .clear_attr(target, AttrKey::Allocated)
+                .set_attr(target, invalid);
+        }
+        state
+    }
+
+    fn release_as(
+        &self,
+        state: HeapState<V>,
+        value: AbsVal,
+        loc: Loc,
+        freeing: bool,
+    ) -> StepResult<V> {
+        match self.check_valid(state, value, loc, None) {
+            Ok(state) => {
+                let reason = if freeing {
+                    InvalidReason::Freed
+                } else {
+                    InvalidReason::Closed
+                };
+                StepResult::continuing(self.invalidate(state, value, reason, loc), Vec::new())
+            }
+            Err(mut fault) => {
+                if fault.kind == FaultKind::UseAfterFree {
+                    fault.kind = FaultKind::DoubleFree;
+                }
+                StepResult::faulted(vec![fault])
+            }
         }
     }
 
@@ -748,6 +1762,13 @@ impl<V: ScalarValue> HeapAnalysis<V> {
         }
     }
 
+    /// Whether narrowing `value` to `narrowed` would make a pointer this path
+    /// has already followed null — an infeasible path, since following it would
+    /// have faulted.
+    pub(super) fn forced_null(state: &HeapState<V>, value: AbsVal, narrowed: &V) -> bool {
+        state.provenance.dereferenced.contains(&value) && narrowed.as_constant() == Some(0)
+    }
+
     /// Refine the path condition by assuming `cond` holds, or `None` if it
     /// cannot.
     ///
@@ -758,19 +1779,21 @@ impl<V: ScalarValue> HeapAnalysis<V> {
     /// variable puts a different value in the cell and ends the sharing on its
     /// own.
     fn assume(&self, state: HeapState<V>, cond: &Exp, taken: bool) -> Option<HeapState<V>> {
-        use crate::domains::scalar::{evaluate, flip, negate};
+        use crate::domains::scalar::negate;
 
         let Exp::BinOp(op, lhs, rhs) = cond else {
-            // Anything else is used as a truth value, refutable only when what
-            // is known about it settles the question.
-            let (state, value) = self.eval(state, cond);
-            let known = state.constraint(value);
-            let refuted = if taken {
-                !known.may_be_nonzero()
-            } else {
-                !known.may_be(0)
-            };
-            return if refuted { None } else { Some(state) };
+            // `!e` holds exactly when `e` does not.
+            if let Exp::UnOp(UnOp::LNot, inner) = cond {
+                return self.assume(state, inner, !taken);
+            }
+            // Anything else is used as a truth value: `v != 0` when taken and
+            // `v == 0` when not. Routed through the comparison below so the
+            // branch *records* what it assumed, which is what lets a later
+            // test of the same value contradict it. Checking the value and
+            // recording nothing was the gap in the scalar domain
+            // (`bug_summaries/003`), and this was a copy of it.
+            let nonzero = Exp::BinOp(BinOp::Ne, Box::new(cond.clone()), Box::new(Exp::int(0)));
+            return self.assume(state, &nonzero, taken);
         };
 
         let (state, lhs) = self.eval(state, lhs);
@@ -778,6 +1801,23 @@ impl<V: ScalarValue> HeapAnalysis<V> {
         let Some(op) = (if taken { Some(*op) } else { negate(*op) }) else {
             return Some(state); // not a comparison: nothing to refine
         };
+        self.assume_values(state, op, lhs, rhs)
+    }
+
+    /// Assume `lhs op rhs` of two values, narrowing both.
+    ///
+    /// And when one side is a comparison's result tested against zero — the
+    /// shape a lowered `||` and a stored boolean take — the comparison itself is
+    /// assumed to hold or fail, narrowing *its* operands. That is how
+    /// `if (flag)` after `flag = (p == NULL)` teaches the analysis about `p`.
+    fn assume_values(
+        &self,
+        state: HeapState<V>,
+        op: BinOp,
+        lhs: AbsVal,
+        rhs: AbsVal,
+    ) -> Option<HeapState<V>> {
+        use crate::domains::scalar::{evaluate, flip};
 
         let lhs_value = state.constraint(lhs);
         let rhs_value = state.constraint(rhs);
@@ -788,16 +1828,42 @@ impl<V: ScalarValue> HeapAnalysis<V> {
         }
 
         let narrowed = V::assume(op, &lhs_value, &rhs_value);
-        if narrowed.is_bottom() {
+        if narrowed.is_bottom() || Self::forced_null(&state, lhs, &narrowed) {
             return None;
         }
         let mut state = state.constrain(lhs, narrowed);
         if let Some(flipped) = flip(op) {
             let narrowed = V::assume(flipped, &rhs_value, &lhs_value);
-            if narrowed.is_bottom() {
+            if narrowed.is_bottom() || Self::forced_null(&state, rhs, &narrowed) {
                 return None;
             }
             state = state.constrain(rhs, narrowed);
+        }
+
+        // `defined != 0` means the comparison held; `defined == 0`, that it did
+        // not.
+        if matches!(op, BinOp::Ne | BinOp::Eq) {
+            let tested = match (
+                state.constraint(lhs).as_constant(),
+                state.constraint(rhs).as_constant(),
+            ) {
+                (_, Some(0)) => Some(lhs),
+                (Some(0), _) => Some(rhs),
+                _ => None,
+            };
+            if let Some(value) = tested
+                && let Some((inner, left, right)) = state.comparison(value)
+            {
+                let holds = op == BinOp::Ne;
+                let inner = if holds {
+                    Some(inner)
+                } else {
+                    crate::domains::scalar::negate(inner)
+                };
+                if let Some(inner) = inner {
+                    return self.assume_values(state, inner, left, right);
+                }
+            }
         }
         Some(state)
     }

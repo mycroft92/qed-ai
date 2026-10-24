@@ -1,0 +1,83 @@
+// The C library, described to the heap domain.
+//
+// Written in the IR the program is written in, using the small set of
+// `__qed_*` intrinsics the heap domain gives a meaning to. Everything here is
+// editable without a release; see docs/MODELS.md.
+//
+// What the intrinsics mean:
+//   __qed_alloc()    fresh storage with no contents, or null
+//   __qed_open()     a fresh handle, or null
+//   __qed_free(p)    release storage; free(NULL) does nothing
+//   __qed_close(p)   release a handle; closing null is a bug
+//   __qed_init(p)    the storage p points at now has contents
+.language = c
+
+define malloc(&n : u64) : *void !0:0 {
+  #entry [start]:
+    %n0 = call __qed_alloc() : *void !0:0
+    ret %n0
+}
+
+// Zeroed, so initialized.
+define calloc(&count : u64, &size : u64) : *void !0:0 {
+  #entry [start]:
+    %n0 = call __qed_alloc() : *void !0:0
+    jmp #ok, #fail
+  #ok [prune]:
+    prune [if] %n0 !0:0
+    call __qed_init(%n0 : *void) : void !0:0
+    ret %n0
+  #fail [prune]:
+    prune [if] not %n0 !0:0
+    ret %n0
+}
+
+// On success the old block is released and the contents carry over; on failure
+// the old block is untouched.
+define realloc(&p : *void, &n : u64) : *void !0:0 {
+  #entry [start]:
+    %n0 = call __qed_alloc() : *void !0:0
+    jmp #ok, #fail
+  #ok [prune]:
+    prune [if] %n0 !0:0
+    %n1 = load &p : *void !0:0
+    call __qed_free(%n1 : *void) : void !0:0
+    call __qed_init(%n0 : *void) : void !0:0
+    ret %n0
+  #fail [prune]:
+    prune [if] not %n0 !0:0
+    ret %n0
+}
+
+define strdup(&s : *i8) : *i8 !0:0 {
+  #entry [start]:
+    %n0 = call __qed_alloc() : *i8 !0:0
+    jmp #ok, #fail
+  #ok [prune]:
+    prune [if] %n0 !0:0
+    call __qed_init(%n0 : *i8) : void !0:0
+    ret %n0
+  #fail [prune]:
+    prune [if] not %n0 !0:0
+    ret %n0
+}
+
+define free(&p : *void) : void !0:0 {
+  #entry [start]:
+    %n0 = load &p : *void !0:0
+    call __qed_free(%n0 : *void) : void !0:0
+    ret
+}
+
+define fopen(&path : *i8, &mode : *i8) : *void !0:0 {
+  #entry [start]:
+    %n0 = call __qed_open() : *void !0:0
+    ret %n0
+}
+
+define fclose(&f : *void) : i32 !0:0 {
+  #entry [start]:
+    %n0 = load &f : *void !0:0
+    call __qed_close(%n0 : *void) : void !0:0
+    ret 0
+}

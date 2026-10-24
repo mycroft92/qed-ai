@@ -63,6 +63,8 @@ commands:
         --findings-db <path> record this run's findings, with their history
         --models <dir>       load `.qed` models for procedures with no source
                              (see docs/MODELS.md)
+        --no-default-models  do not load the C library models built into the
+                             binary (models/libc.qed)
         --diagnostic <path>  write a support bundle: the findings, the exact IR
                              analyzed, and which build produced them. A `.gz`
                              path writes one compressed file to send; anything

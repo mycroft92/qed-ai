@@ -33,3 +33,14 @@ comparison are one mechanism.
 
 Handling a new condition shape by adding a branch that only *checks* the value.
 Any condition that can be refuted must also *record* what it assumed.
+
+## Also found in the heap domain
+
+`HeapAnalysis::assume` (`domains/heap/mod.rs`) had the same fallback, copied
+from the scalar one before the gap was known: a bare `prune c` refuted when the
+value settled it and otherwise recorded nothing. Fixed in step 2 of the heap
+work the same way, and pinned by
+`tests/explore.rs::a_bare_truthiness_test_is_recorded_so_a_later_test_contradicts_it`.
+Two implementations of `assume` is the cause; if a third condition shape is
+ever added, it needs adding in both, or the two should share it.
+

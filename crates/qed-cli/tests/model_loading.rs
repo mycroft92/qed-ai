@@ -78,7 +78,7 @@ fn a_model_supplies_a_body_the_program_does_not_have() {
     let caller = work.join("reader.qed");
     std::fs::write(&caller, CALLER).unwrap();
 
-    let without = analyze(&["--checkers", "null-deref", caller.to_str().unwrap()]);
+    let without = analyze(&["--checkers", "heap", caller.to_str().unwrap()]);
     assert_eq!(
         without.code, 0,
         "with no model, `get_config` is unknown and nothing is reported:\n{}",
@@ -87,7 +87,7 @@ fn a_model_supplies_a_body_the_program_does_not_have() {
 
     let with = analyze(&[
         "--checkers",
-        "null-deref",
+        "heap",
         "--models",
         fixtures().to_str().unwrap(),
         caller.to_str().unwrap(),
@@ -106,7 +106,7 @@ fn a_finding_records_that_it_rests_on_a_model() {
 
     let run = analyze(&[
         "--checkers",
-        "null-deref",
+        "heap",
         "--models",
         fixtures().to_str().unwrap(),
         caller.to_str().unwrap(),
@@ -144,7 +144,7 @@ define get_config() : *i32 !1:1 {
 
     let run = analyze(&[
         "--checkers",
-        "null-deref",
+        "heap",
         "--models",
         fixtures().to_str().unwrap(),
         caller.to_str().unwrap(),

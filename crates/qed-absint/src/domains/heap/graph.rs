@@ -63,6 +63,16 @@ pub enum Access {
     /// code, both indices pinned to the same constant, and everything else
     /// stays a distinct edge.
     Index(AbsVal),
+    /// `derived --Origin--> base` — a pointer computed from another.
+    ///
+    /// `(char *)sh + hdrlen` is a new value, but not a new object: it points
+    /// into the allocation `sh` does. Without the link the allocation looks
+    /// unreachable the moment only the offset pointer is kept — which is how
+    /// every length-prefixed buffer in C is written — and a leak checker
+    /// reports it. The edge points *back* so that reachability from the derived
+    /// pointer reaches what it was derived from, and so a use of `p + 1` after
+    /// `free(p)` can find that `p` is invalid.
+    Origin,
     /// `*base` — from an address to the value stored there.
     ///
     /// An access rather than a special case, which keeps the graph one uniform

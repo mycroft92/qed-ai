@@ -217,10 +217,48 @@ evidence an intrinsic is missing.
 | `noreturn` propagation (tier 2) | **built** |
 | `--models <dir>`, precedence, suppression (tier 1) | **built** |
 | `ModelUsed` approximation | **built** |
-| intrinsics + `models/libc.qed` (tier 3) | not built — waits for the heap domain |
+| intrinsics + `models/libc.qed` (tier 3) | **built** — see below |
+| built-in models, `--no-default-models` | **built** |
 | seeded summaries | not built |
 | `--prefer-model` override | not built |
 
-Tier 3 waits deliberately. `__qed_alloc`'s signature is a claim about what the
-heap domain needs; guessing it now means either rework or a domain contorted to
-fit the guess. The names above are a sketch, not a commitment.
+Tier 3 waited deliberately, and the wait paid: `__qed_alloc`'s signature is a
+claim about what the heap domain needs, and writing it after the domain meant
+fitting the vocabulary to a real consumer rather than to a guess.
+
+### What was built
+
+Seven intrinsics, in `qed-absint`'s `domains::heap::Intrinsic`:
+
+| Intrinsic | Meaning |
+|---|---|
+| `__qed_alloc()` | fresh storage with no contents — **or null**. Both are real paths |
+| `__qed_open()` | a fresh handle, or null |
+| `__qed_free(p)` | release storage. `free(NULL)` does nothing; a maybe-null `p` forks into both |
+| `__qed_close(p)` | release a handle. Closing null is a bug, unlike freeing it |
+| `__qed_init(p)` | the storage `p` points at now has contents |
+| `__qed_nondet()` | an unconstrained value |
+| `__qed_assume(cond)` | refine, with no source-level branch |
+
+Eight C library functions are modelled in [`models/libc.qed`](../models/libc.qed)
+using them: `malloc`, `calloc`, `realloc`, `strdup`, `free`, `fopen`, `fclose`.
+The file is compiled into the binary and loaded at the **lowest precedence**: a
+model you supply for the same procedure replaces the built-in one instead of
+clashing with it, since "two models define `malloc`" is an error a person who
+never asked for the built-in should not have to resolve. `--no-default-models`
+turns the built-ins off.
+
+An unrecognised `__qed_` name is an unknown call, never an error (§3), so these
+bodies can be read by a domain that knows only some of them.
+
+**What a model's summary carries.** A model is analyzed like any other
+procedure, so its *summary* comes out of exploring its body: `malloc`'s has two
+specs, one returning fresh non-null storage and one returning null. Events that
+originate inside a model have no source position and are anchored at the call
+site, which is why a trace reads "allocated here" at the line that called
+`malloc`.
+
+**Known gaps.** `memcpy`, `memset` and friends are not modelled, so a call to
+one is unknown — its arguments' contents are forgotten and any allocation
+passed to it is treated as escaped. That is safe and costs findings. C++
+`new`/`delete` wait on wave 4.

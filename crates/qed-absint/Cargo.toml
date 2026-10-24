@@ -11,7 +11,9 @@ description = "Abstract domains, CFG views, and the WTO fixpoint engine."
 qed-ir.workspace = true
 imbl.workspace = true
 tracing.workspace = true
+serde.workspace = true
 
 [dev-dependencies]
 qed-textual.workspace = true
 proptest.workspace = true
+serde_json.workspace = true

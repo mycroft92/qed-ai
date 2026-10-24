@@ -269,7 +269,7 @@ fn loc_of(proc: &Procdesc, node: NodeId) -> Loc {
 /// Build the finding. Given, so that the exercise stays about the analysis.
 ///
 /// Note what it does *not* do yet: no trace, no approximations. Adding those is
-/// part of productizing it later — see `crates/qed-checkers/src/null_deref.rs`
+/// part of productizing it later — see `crates/qed-checkers/src/heap.rs`
 /// for what a finished one carries.
 #[allow(dead_code)]
 fn report(proc: &Procdesc, at: Loc, log: &mut IssueLog) {

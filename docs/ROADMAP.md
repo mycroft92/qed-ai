@@ -74,7 +74,8 @@ later, we deprecate ours too — and say so here.
 
 ## 2. Where we stand
 
-Eight checkers, eleven issue types, all intraprocedural except one.
+Nine checkers, twenty issue types. The heap checker is interprocedural and leaves a
+summary behind; the rest are intraprocedural.
 
 | Issue type | Class | State |
 |---|---|---|
@@ -84,7 +85,14 @@ Eight checkers, eleven issue types, all intraprocedural except one.
 | `maybe-divide-by-zero` | arithmetic | built, **off by default** |
 | `uninitialized-read` | uninitialized | built — locals only |
 | `maybe-uninitialized-read` | uninitialized | built — correlated guards on a tracked variable are refuted by disjunctive execution, so it now covers only what the scalar half cannot relate |
-| `null-dereference` | null deref | built — must-null, no heap |
+| `null-dereference` | null deref | built — wave 1, on the heap domain; replaced the must-null checker |
+| `unchecked-allocation` | null deref | built — wave 1; a null that exists only because an allocation failed |
+| `use-after-free` | memory | built — wave 1 |
+| `use-after-scope` | memory | built — wave 1 |
+| `memory-leak`, `resource-leak` | memory | built — wave 1 |
+| `stack-address-escape` | memory | built — wave 1 |
+| `uninitialized-memory-read` | uninitialized | built — wave 1; fields and heap cells, beside `uninitialized`'s locals |
+| `constant-address-dereference` | memory | built — wave 1, **off by default** |
 | `unused-parameter` | maintainability | built, **off by default** |
 | `constant-condition` | correctness | built |
 | `array-bounds` | bounds | built — static lengths only |
@@ -110,9 +118,9 @@ this a graph rather than a list.
 
 | | Piece | What it is | State |
 |---|---|---|---|
-| **H** | Abstract heap | addresses, edges `Field \| Index \| Deref`, per-address attributes (`Invalid(reason)`, `Allocated`, `Uninitialized`, `MustBeValid`), value history | not built — build order step 7 |
-| **M3** | Tier-3 models | intrinsics plus `models/libc.qed`: `malloc`, `free`, `fopen`, `fclose` as specifications | tiers 1–2 built; tier 3 blocked on **H** by [`MODELS.md`](MODELS.md) |
-| **P** | Preconditions | a summary recording what a *caller* must guarantee, so a maybe is reported at the caller that violates it | not built |
+| **H** | Abstract heap | addresses, edges `Field \| Index \| Deref \| Origin`, per-address attributes (`Invalid(reason)`, `Allocated`, `Uninitialized`, `MustBeValid`), value history | **built** — [`HEAP.md`](HEAP.md), build order step 7 |
+| **M3** | Tier-3 models | intrinsics plus `models/libc.qed`: `malloc`, `free`, `fopen`, `fclose` as specifications | **built** — seven intrinsics, eight C library functions, built into the binary |
+| **P** | Preconditions | a summary recording what a *caller* must guarantee, so a maybe is reported at the caller that violates it | **built, inside H** — a by-product of abduction, as `HEAP.md` §9 argued; not yet applied to the scalar checkers |
 | **S** | Symbolic values | intervals over symbols, so `[0, len-1]` is expressible | not built — build order step 8 |
 | **L** | C++ object lifetime | constructors, destructors, `new`/`delete`, temporaries, RAII, in the frontend | not built; wants **H** first |
 | **AP** | Access paths | `x.f[*].g` as a first-class abstraction of a location | not built |
@@ -217,31 +225,57 @@ reachable from this interrupt handler allocate", which is a question C
 codebases genuinely ask — but only once a user can name the pair and the
 frontend can see the attribute.
 
-### Wave 1 — the heap (**H**, **M3**)
+### Wave 1 — the heap (**H**, **M3**) — **built**
 
-| Checker | Infer origin |
-|---|---|
-| `null-dereference`, rebuilt heap-aware | Pulse |
-| `uninitialized`, extended to fields and heap | Pulse |
-| `use-after-free` / `use-after-delete` | Pulse |
-| `memory-leak` | Pulse |
-| `resource-leak` (`FILE*`, descriptors) | Pulse |
-| `stack-address-escape` | Pulse |
-| `constant-address-dereference` | Pulse |
+| Checker | Infer origin | State |
+|---|---|---|
+| `null-dereference`, rebuilt heap-aware | Pulse | built; the must-null `null-deref` checker is retired |
+| `uninitialized`, extended to fields and heap | Pulse | built as `uninitialized-memory-read`; locals stay with `uninitialized` |
+| `use-after-free` / `use-after-delete` | Pulse | built for C (`free`, `fclose`); `delete` waits on wave 4 |
+| `memory-leak` | Pulse | built |
+| `resource-leak` (`FILE*`, descriptors) | Pulse | built |
+| `stack-address-escape` | Pulse | built; also `use-after-scope`, which came for free |
+| `constant-address-dereference` | Pulse | built, **off by default** |
 
-The highest findings-per-unit-work on the whole roadmap, by a wide margin. Six
-new classes and two existing checkers rebuilt, from one domain.
+All of it is one checker, `heap`, declared `BoundedComplete`: every finding is a
+path that exists, and silence proves nothing. See [`HEAP.md`](HEAP.md) for the
+domain and §11 for what building it corrected.
 
-It also unblocks tier-3 models, which are already half-designed and waiting: a
-model cannot say "this allocates" until something can represent an allocation.
-`null_deref`'s own module documentation names this wave as its rebuild trigger.
+**What the baselines showed**, which is the definition of a wave being done.
+Over the seven pinned corpora the heap checker reports nothing on cJSON, inih,
+logc, tinyexpr and the C++ corpus; 20 findings on sds, every one on a path where
+an allocation failed (17 `unchecked-allocation`, 3 leaks that need a failure);
+and one `null-dereference` in stb_sprintf, a real path under a negative `count`.
+Getting to that took nine separate false-positive causes, found by reading
+findings on these corpora, each now a test: a null branch after a dereference,
+pointer arithmetic losing what it pointed into (twice), a spec narrowing a
+pointer already followed, a narrowing cast discarding a constant, a `||`
+lowered through a temporary, `free(NULL)` demanded valid, array cells at
+symbolic indices, and a release of a derived pointer. Over a hundred unit tests
+had passed before any of them was found, which is the recurring lesson of this
+project: only code nobody here wrote finds these.
 
-### Wave 2 — preconditions (**P**)
+It also unblocked tier-3 models. The `null-deref` checker this wave replaced
+named it as its own rebuild trigger.
 
-| Checker | Infer origin |
-|---|---|
-| latent → manifest promotion, across every checker | Pulse |
-| `topl` — typestate over user-supplied automata | Topl |
+**Still open from this wave.** Pointer arithmetic is tracked by type and by an
+`Origin` link, not by offset, so a `free` of an interior pointer is not told
+apart from a free of the base. Arrays are element-wise: two symbolic indices are
+never unified, so an allocation stored at one is treated as escaped rather than
+leaked. Recursion is iterated by the driver, not joined (`HEAP.md` §7). None of
+these produces a wrong finding; each costs one.
+
+### Wave 2 — preconditions (**P**) — **mostly absorbed into wave 1**
+
+| Checker | Infer origin | State |
+|---|---|---|
+| latent → manifest promotion, across every checker | Pulse | built for `heap`; **not** yet for `divide-by-zero` and `array-bounds` |
+| `topl` — typestate over user-supplied automata | Topl | not built; waits on checker options |
+
+`HEAP.md` §9 predicted this and it held: preconditions came out of abduction as
+a by-product, so for the heap checker the latent → manifest split exists and
+is what makes `unchecked-allocation` reportable at the caller. What is left of
+the wave is moving the *scalar* checkers onto the same mechanism, and `topl`.
 
 The wave whose position is the most arguable, and the argument for it being
 this early is worth stating.

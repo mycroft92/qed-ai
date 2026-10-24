@@ -43,6 +43,8 @@ struct Options {
     /// Directories of model units — `.qed` files describing procedures the
     /// analysis base does not define. See `docs/MODELS.md`.
     models: Vec<PathBuf>,
+    /// Do not load the models built into the binary (`models/libc.qed`).
+    no_default_models: bool,
     /// Show why one finding was reported, named by its stable id.
     explain: Option<String>,
     /// Fail rather than silently doing a full analysis when the cache turns
@@ -123,6 +125,7 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
                 at += 1;
             }
             "--sequential" => options.sequential = true,
+            "--no-default-models" => options.no_default_models = true,
             "--models" => {
                 let Some(path) = value("--models") else {
                     return exit::tool_error();
@@ -294,6 +297,21 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
             Ok(loaded) => model_modules.extend(loaded),
             Err(message) => {
                 error!(%message, "cannot load models");
+                eprintln!("qed: {message}");
+                return exit::tool_error();
+            }
+        }
+    }
+    if !options.no_default_models {
+        match builtin_models(&seen_models) {
+            Ok(module) => {
+                for proc in module.procedures.iter().filter(|p| p.attrs.is_defined) {
+                    seen_models.insert(proc.name().to_string(), PathBuf::from("<built-in libc>"));
+                }
+                model_modules.push(module);
+            }
+            Err(message) => {
+                error!(%message, "cannot load the built-in models");
                 eprintln!("qed: {message}");
                 return exit::tool_error();
             }
@@ -938,6 +956,24 @@ fn record_findings(
             eprintln!("qed: {error}");
         }
     }
+}
+
+/// The C library models shipped in the binary.
+///
+/// Lowest precedence: a model the user supplies for the same procedure replaces
+/// the built-in one rather than clashing with it, since "two models define
+/// `malloc`" is an error a person who never asked for the built-in one should
+/// not have to resolve. The built-in source is `models/libc.qed`, and the file
+/// is the documentation.
+const BUILTIN_LIBC: &str = include_str!("../../../models/libc.qed");
+
+fn builtin_models(user: &HashMap<String, PathBuf>) -> Result<Module, String> {
+    let mut module = qed_textual::parse_module(BUILTIN_LIBC)
+        .map_err(|error| format!("the built-in libc model does not parse: {error}"))?;
+    module
+        .procedures
+        .retain(|proc| !user.contains_key(&proc.name().to_string()));
+    Ok(module)
 }
 
 /// Read every `.qed` file under `dir` as a model unit.

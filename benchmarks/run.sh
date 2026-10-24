@@ -88,7 +88,10 @@ findings_report() {
   # translation units that both declare `SDS_NOINIT` become one module
   # declaring it twice, which is ill-formed IR. That is how the `sds` corpus
   # went unanalyzed without anyone noticing.
-  ( cd "$root" && cargo run -q --bin qed -- analyze --format json \
+  # `--release`, because the heap checker explores paths and a debug build is
+  # an order of magnitude slower — cJSON alone takes minutes. Findings do not
+  # depend on the profile (rule 4: every budget counts steps, never time).
+  ( cd "$root" && cargo run -q --release --bin qed -- analyze --format json \
       --checkers "$all_checkers" "$units"/*.qed ) >"$json" 2>"$work/$name.err" || true
   if [ ! -s "$json" ]; then
     # A corpus that could not be analyzed is not a corpus with no findings. Say

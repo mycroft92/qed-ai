@@ -18,7 +18,7 @@ top what it expects, so a surprise is a real signal.
 |---|---|
 | `aliasing.c` | **No findings.** Stores that look dead and are not, because the value is read back through a pointer. |
 | `dead_stores.c` | **Six dead stores.** Nothing here has its address taken, so the checker reasons exactly. |
-| `null_deref.c` | **Two null dereferences** — one local, one only visible across a call. Four near-misses that must stay silent. |
+| `null_deref.c` | **Three null dereferences** — one local, one only visible across a call, one on a single path. Two near-misses that must stay silent. |
 | `correlated_conditions.c` | **One `uninitialized-read`, nothing else.** Two guards on the same value; the paths are kept apart and the infeasible one refuted, so the safe read is silent. |
 | `incremental/` | Three files for `scripts/incremental.sh`; see below. |
 
@@ -92,8 +92,12 @@ int  read_default(void) { int *p = get_default(); return *p; }   // reported
 
 Neither procedure is wrong alone. The bug exists only in the composition, which
 is what summaries are for. The near-misses matter as much: a callee that
-*might* return null, a pointer reassigned before the dereference, and a null on
-one branch only are all left alone, because "may be null" is not "is null".
+*might* return null and a pointer reassigned before the dereference are left
+alone, because a null that does not reach the dereference is not a bug.
+
+A null on **one** branch only is reported, as it is a real path. The first
+checkers here reported only what was null on every path; the heap checker
+reports paths.
 
 ## incremental/
 

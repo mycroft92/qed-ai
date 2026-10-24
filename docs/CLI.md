@@ -236,7 +236,7 @@ disable = ["dead-store"]
 report-formals = true
 
 [[suppress]]
-checker = "null-deref"
+checker = "heap"
 path = "third_party/**"
 ```
 

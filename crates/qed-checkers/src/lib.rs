@@ -15,9 +15,9 @@
 pub mod array_bounds;
 pub mod constant_condition;
 pub mod divide_by_zero;
+pub mod heap;
 pub mod liveness;
 pub mod missing_return;
-pub mod null_deref;
 pub mod uninitialized;
 pub mod unused_parameter;
 
@@ -148,12 +148,12 @@ fn no_flush(_: &Cache, _: &SummaryStore, _: &ProcId) -> bool {
 pub const REGISTRY: &[Registered] = &[
     Registered::of::<liveness::Liveness>(),
     Registered::of::<missing_return::MissingReturn>(),
-    Registered::with_summary::<null_deref::NullDeref>(),
     Registered::of::<uninitialized::Uninitialized>(),
     Registered::of::<divide_by_zero::DivideByZero>(),
     Registered::of::<unused_parameter::UnusedParameter>(),
     Registered::of::<constant_condition::ConstantCondition>(),
     Registered::of::<array_bounds::ArrayBounds>(),
+    Registered::with_summary::<heap::Heap>(),
 ];
 
 /// Look one up by name.

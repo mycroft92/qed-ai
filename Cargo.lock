@@ -334,6 +334,8 @@ dependencies = [
  "proptest",
  "qed-ir",
  "qed-textual",
+ "serde",
+ "serde_json",
  "tracing",
 ]
 

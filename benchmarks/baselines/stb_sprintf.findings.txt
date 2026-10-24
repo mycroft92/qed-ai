@@ -1,14 +1,16 @@
 corpus:      stb_sprintf
-findings:    13
-by default:  7
+findings:    14
+by default:  8
 
 by issue type:
      6  uninitialized-read
      5  maybe-divide-by-zero (off by default)
      1  unused-parameter (off by default)
+     1  null-dereference
      1  dead-store
 
   stb_sprintf.c:1421:15        unused-parameter         stbsp__count_clamp_callback
+  stb_sprintf.c:1448:70        null-dereference         stbsp_vsnprintf
   stb_sprintf.c:1642:7         uninitialized-read       stbsp__raise_to_power10
   stb_sprintf.c:1660:13        uninitialized-read       stbsp__raise_to_power10
   stb_sprintf.c:1666:13        uninitialized-read       stbsp__raise_to_power10

@@ -387,7 +387,7 @@ file:
 
 ```
 reader.c:7:10: error: this pointer is null here and is dereferenced
-    null-deref [null-dereference] in read_setting (heuristic)  id daa83bb9fadd
+    heap [null-dereference] in read_setting (bounded-complete)  id daa83bb9fadd
 ```
 
 ### `--explain <id>`
@@ -398,8 +398,8 @@ qed analyze --explain daa83bb9fadd build/*.qed
 
 ```
 finding 34df3f409b9f
-  checker    null-deref [null-dereference]
-  soundness  heuristic
+  checker    heap [null-dereference]
+  soundness  bounded-complete
   procedure  mixed
   at         approx.c:9:10
 
@@ -554,14 +554,14 @@ qed --trace read_setting analyze build/*.qed
 
 ```
 reader.c:7:10: error: this pointer is null here and is dereferenced
-    null-deref [null-dereference] in read_setting (heuristic)
+    heap [null-dereference] in read_setting (bounded-complete)
 
      6 |   int *p = get_config();
      7 |   return *p;
        |          ^ this pointer is null here and is dereferenced
      8 | }
 
-    reader.c:7:10: dereferenced here, and every path reaching it leaves the pointer null
+    reader.c:7:10: used here
             return *p;
 ```
 
@@ -570,11 +570,11 @@ Line by line:
 - **`reader.c:7:10`** — where. Paths are shortened against your working
   directory in text output and kept absolute in JSON.
 - **`P1`** — priority: `P1` highest offenders, `P2` minor offences, `P3` warnings.
-- **`null-deref`** — which checker.
+- **`heap`** — which checker.
 - **`[null-dereference]`** — the issue type. This is the stable id to use in
   suppressions and CI config; it never changes meaning.
 - **`in read_setting`** — the procedure.
-- **`(heuristic)`** — **the soundness basis**, see below.
+- **`(bounded-complete)`** — **the soundness basis**, see below.
 - **The snippet** — the actual code, with a caret at the column.
 - **The trace** — how the analysis got there, each step with its own source.
 
@@ -607,13 +607,16 @@ needs nothing but the report, even if the source has since moved.
 $ qed checkers list
 liveness         sound      finds stores whose value is never read
 missing-return   sound      finds value-returning procedures that can fall off the end
-null-deref       heuristic  finds dereferences of pointers known to be null
+heap             bounded-complete  finds use-after-free, null dereference, leaks, and dangling stack addresses by exploring an abstract heap
 
-$ qed checkers describe null-deref
-null-deref  —  finds dereferences of pointers known to be null
-  soundness: heuristic
+$ qed checkers describe heap
+heap  —  finds use-after-free, null dereference, leaks, and dangling stack addresses by exploring an abstract heap
+  soundness: bounded-complete
   reports:
-    null-dereference error    correctness      a pointer known to be null is dereferenced
+    use-after-free        error    memory       memory is used or released after it was already released
+    null-dereference      error    correctness  a pointer that is null is dereferenced
+    memory-leak           warning  memory       allocated memory is never released
+    …
 ```
 
 ### `liveness` — dead stores
@@ -671,16 +674,66 @@ in the finding, which keeps the stronger bucket a claim worth acting on.
 indeterminate read is undefined behaviour either way — and *how sure* is what
 `Soundness` records, per finding.
 
-### `null-deref` — null dereference
+### `heap` — memory errors
 
-A pointer known to be null on **every** path reaching a dereference.
-Interprocedural: it records whether a procedure always returns null and uses
-that in its callers, so it catches bugs that exist only in the composition of
-two functions that are each fine alone.
+One checker, several issue types, because they are one analysis read several
+ways: a bounded symbolic execution over an abstract heap, whose every finding is
+a path that really exists in the model of the program.
 
-Heuristic: it tracks values through temporaries and locals, not through the
-heap. Missed bugs are expected; reported ones should be real. This is the
-checker to rebuild once the heap domain lands.
+| Issue type | What is wrong with the heap |
+|---|---|
+| `use-after-free` | an address released by `free`/`fclose` is used, or released again |
+| `use-after-scope` | an address whose variable has left scope is dereferenced |
+| `null-dereference` | a value that is exactly zero is dereferenced |
+| `unchecked-allocation` | the same, where the null exists only because an allocation failed |
+| `memory-leak` | an allocation is neither released nor reachable when the procedure returns |
+| `resource-leak` | the same, for a handle: a `FILE *`, a descriptor |
+| `stack-address-escape` | the address of a local is still reachable after the variable is gone |
+| `uninitialized-memory-read` | a field or allocated cell nothing has written is read |
+| `constant-address-dereference` | a constant non-zero address is dereferenced — **off by default**, since memory-mapped I/O is written exactly this way |
+
+```c
+void f(void) {
+  char *p = malloc(8);
+  if (p) { free(p); *p = 1; }
+}
+```
+
+```
+f.c:5:21: P1: this pointer was freed and is used here
+    heap [use-after-free] in f (bounded-complete)
+
+    f.c:4:13: allocated here
+    f.c:5:12: freed here
+    f.c:5:21: used here
+
+    this rests on:
+      - `free` was described by a model, not analyzed from source
+      - `malloc` was described by a model, not analyzed from source
+```
+
+**Silence proves nothing.** The search is bounded, and a bound that is hit is
+recorded on every finding from that procedure as "the search was cut off at …".
+A finding is real; the absence of one is not a guarantee. That is what
+`bounded-complete` means, and why this is not declared `sound`.
+
+**Latent and manifest.** Dereferencing something the caller supplied is not a
+finding — it is a demand on the caller, kept in the procedure's summary. When a
+caller cannot meet the demand (it passes null, or a freed pointer), the bug
+becomes manifest *at that call*, and the finding names the callee that
+dereferences it.
+
+**The C library is described by models**, built into the binary
+([`models/libc.qed`](models/libc.qed)): `malloc`, `calloc`, `realloc`, `strdup`,
+`free`, `fopen`, `fclose`. `--no-default-models` turns them off and `--models
+<dir>` adds your own; see [`docs/MODELS.md`](docs/MODELS.md). Without a model a
+call is unknown, and the checker says so on every finding that depends on it.
+
+**`unchecked-allocation`** is a separate issue type so that a codebase whose
+allocator aborts can switch it off without losing a pointer that is null for a
+reason of the program's own.
+
+See [`docs/HEAP.md`](docs/HEAP.md) for the domain and what it gives up.
 
 ---
 
@@ -868,7 +921,8 @@ Built and tested:
   lambdas, and block scopes
 - WTO fixpoint engine with widening delay, narrowing, and property-tested
   domain laws
-- Liveness/dead-store and interprocedural null-dereference checkers
+- Liveness/dead-store checker, and the heap checker: use-after-free, null
+  dereference, leaks, dangling stack addresses, with summaries and models
 - Call graph, SCC condensation, wave scheduling, `rayon` parallelism
 - Summary cache with content hashing, transportable between machines
 - Incremental analysis driven by that cache
@@ -878,8 +932,8 @@ Not yet:
 - **SARIF output** — the JSON is already laid out with SARIF in mind
 - **Build capture** — a tool that *observes* a build and writes the spec.
   Deliberately a separate program: see [below](#the-orchestrator)
-- **The heap domain** — abstract addresses with per-address attributes.
-  Use-after-free, leaks, and a sound null-deref checker all wait on this
+- **A sound heap analysis** — the heap checker under-approximates, so silence
+  proves nothing; an over-approximating counterpart is a separate piece of work
 - **C++ object lifetime** — constructors, destructors, `new`/`delete`
 - **Anonymous-namespace class methods** still share one name across units —
   the narrow remainder of [translation-unit identity](#translation-unit-identity)

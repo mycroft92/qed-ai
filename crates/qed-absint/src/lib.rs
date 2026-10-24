@@ -31,6 +31,7 @@ pub mod cfg;
 pub mod combinators;
 pub mod domain;
 pub mod domains;
+pub mod explore;
 pub mod fixpoint;
 pub mod replay;
 pub mod transfer;

@@ -4,10 +4,16 @@
 // `read_default` is wrong on its own, and the bug exists only in their
 // composition. That is the class of defect summaries exist to catch.
 //
-// Expected: two null-dereference findings — `deref_local_null` and
-// `read_default`. The rest must stay silent.
+// Expected: three null-dereference findings — `deref_local_null`,
+// `read_default`, and `null_on_one_path`. The other two must stay silent.
 //
-//   ./scripts/run.sh null_deref --checkers null-deref
+// The third used to be a near-miss. The checker that first read this file
+// reported only what was null on *every* path, and called anything less a
+// maybe not worth a reader's time. The heap checker reports paths, and the path
+// through `c` really exists: it is a bug on that path, which is what the
+// finding says.
+//
+//   ./scripts/run.sh null_deref --checkers heap
 
 int *maybe_allocate(void);
 
@@ -53,5 +59,5 @@ int null_on_one_path(int c) {
   } else {
     p = maybe_allocate();
   }
-  return *p;          // not reported: not null on *every* path
+  return *p;          // REPORTED: null on the path where `c` is set
 }

@@ -168,6 +168,19 @@ pub enum Approximation {
     /// it is what turns "why did it say that?" into "the `memcpy` model is
     /// wrong". See `docs/MODELS.md` §5.
     ModelUsed { function: String },
+    /// A bounded search gave up: states dropped at a path budget, or a loop
+    /// unrolled to its limit.
+    ///
+    /// The finding is real; the *absence* of other findings past this point no
+    /// longer means anything. This is the cost of an under-approximating
+    /// search, and the reason `BoundedComplete` is a different claim from
+    /// `Sound`. `docs/HEAP.md` §6.
+    SearchTruncated {
+        /// Which limit: `paths` or `unroll`.
+        budget: String,
+        #[serde(serialize_with = "serialize_loc")]
+        at: Loc,
+    },
 }
 
 impl fmt::Display for Approximation {
@@ -195,6 +208,11 @@ impl fmt::Display for Approximation {
             Approximation::ModelUsed { function } => {
                 write!(f, "`{function}` was described by a model, not analyzed from source")
             }
+            Approximation::SearchTruncated { budget, at } => write!(
+                f,
+                "the search was cut off at {at} (the `{budget}` limit); \
+                 paths beyond it were not explored"
+            ),
         }
     }
 }
