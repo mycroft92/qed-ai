@@ -772,3 +772,14 @@ cell rather than the one just invalidated, so the dangling address was
 invisible. The exploration engine evaluates the return expression before the
 node's trailing scope metadata runs.
 
+
+**25. A literal used as a pointer is its own value, and a call that does not
+return ends the path.** Found by the Juliet suite (`benchmarks/juliet/`), not by
+the corpora. Pointer-ness is a mark on a value and a literal is shared by every
+expression that computes it, so `NULL` anywhere in a procedure made every integer
+`0` in it a pointer. `HeapAnalysis::as_pointer` gives a literal used as a pointer a
+value of its own; `qed-absint/bug_summaries/006`. Correct arithmetic made item 7
+bite: a `for (i = 0; i < 100; i++)` initialization loop is exactly 100 iterations
+and `unroll` is 3, so nothing after one is reached. Juliet's CWE416 recall went from
+118 of 138 to 58 on fixing it. That is now the largest known recall loss, and the
+next decision in this document (`benchmarks/juliet/README.md`, item 1).

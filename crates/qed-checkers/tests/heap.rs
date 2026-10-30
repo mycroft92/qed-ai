@@ -396,6 +396,78 @@ define f() : i32 !1:1 {
 }
 
 #[test]
+fn a_call_that_does_not_return_makes_the_null_check_before_it_a_check() {
+    // `if (p == NULL) { exit(1); }` then `*p`: the null path ends at the call.
+    // Without that, the analysis carries on with `p` still null and reports a
+    // dereference no execution reaches (found by Juliet, where every allocation
+    // is guarded this way).
+    let source = |flags: &str| {
+        format!(
+            r#"
+.language = c
+declare exit(&status : i32) : void !0:0
+define f() : i32 !1:1 {{
+  #entry [start]:
+    %n0 = call __qed_alloc() : *i32 !2:7
+    jmp #ok, #fail
+  #ok [prune]:
+    prune [if] %n0 !3:7
+    store %n0 <- 1 : i32 !4:3
+    call __qed_free(%n0 : *i32) : void !5:3
+    ret 0
+  #fail [prune]:
+    prune [if] not %n0 !3:7
+    call {flags}exit(1 : i32) : void !6:3
+    store %n0 <- 2 : i32 !7:3
+    ret 1
+}}
+"#
+        )
+    };
+    assert!(
+        found(&source("[noreturn] ")).is_empty(),
+        "the path through exit(1) ends there"
+    );
+    // The same IR without the flag does continue, which is how the test knows
+    // the flag is what ended it.
+    assert!(!found(&source("")).is_empty());
+}
+
+#[test]
+fn a_null_pointer_does_not_turn_the_integer_zero_into_a_pointer() {
+    // `char *p = NULL; int j = 0; j = j + 1; if (j < 1) { *p = 1; }`. The two
+    // zeros are one shared literal, and marking it a pointer (because it was
+    // stored into `p`) made `j + 1` pointer arithmetic, so `j < 1` could hold
+    // and a loop `for (j = 0; j < 1; j++)` ran twice. Found by Juliet CWE415
+    // variant 17, where it surfaced as a double free that is not there.
+    let found = found(
+        r#"
+.language = c
+define f() : i32 !1:1 {
+  local &p : *i32;
+  local &j : i32;
+  #entry [start]:
+    store &p <- 0 : *i32 !2:3
+    store &j <- 0 : i32 !3:3
+    %n0 = load &j : i32 !4:3
+    store &j <- %n0 + 1 : i32 !4:3
+    %n1 = load &j : i32 !5:7
+    jmp #then, #else
+  #then [prune]:
+    prune [if] %n1 < 1 !5:7
+    %n2 = load &p : *i32 !6:6
+    store %n2 <- 1 : i32 !6:3
+    ret 1
+  #else [prune]:
+    prune [if] not %n1 < 1 !5:7
+    ret 0
+}
+"#,
+    );
+    assert!(found.is_empty(), "j is 1 here, so the branch is dead: {found:?}");
+}
+
+#[test]
 fn an_allocation_failure_reaches_a_callee_that_dereferences_its_argument() {
     let run = found(
         r#"

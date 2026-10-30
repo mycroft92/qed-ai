@@ -1,0 +1,12 @@
+# cwe	directory	issue types that count as detecting it (comma-separated)
+#
+# An issue type that does not exist yet is listed anyway: a row at 0% recall is
+# the honest way to record a gap.
+CWE416	CWE416_Use_After_Free	use-after-free
+CWE415	CWE415_Double_Free	use-after-free
+CWE476	CWE476_NULL_Pointer_Dereference	null-dereference
+CWE401	CWE401_Memory_Leak	memory-leak
+CWE775	CWE775_Missing_Release_of_File_Descriptor_or_Handle	resource-leak
+CWE562	CWE562_Return_of_Stack_Variable_Address	stack-address-escape
+CWE457	CWE457_Use_of_Uninitialized_Variable	uninitialized-read,maybe-uninitialized-read,uninitialized-memory-read
+CWE590	CWE590_Free_Memory_Not_on_Heap	invalid-free

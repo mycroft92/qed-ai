@@ -167,3 +167,8 @@ implementation; put it in `drivers/<name>.c` and `fetch.sh` will copy it in.
 
 Then `./benchmarks/fetch.sh <name> && ./benchmarks/run.sh --bless <name>`, and
 check the baseline in with the change.
+
+## Juliet
+
+[`juliet/`](juliet/README.md) scores recall against NIST's planted bugs, which these
+corpora cannot: they have no answer key.

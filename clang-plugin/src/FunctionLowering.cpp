@@ -17,6 +17,26 @@ using namespace clang;
 
 namespace qed {
 
+/// What a string literal says, at any character width.
+///
+/// `StringLiteral::getString` asserts that the literal is narrow, and an
+/// assertion in a Clang plugin is not a refused procedure: it kills the whole
+/// translation unit. Every `L"..."` did that, and the Juliet suite found it —
+/// 300 test cases lost to `wprintf(L"%ls\n", ...)` and friends. A wide literal
+/// is rendered one code unit per character, with anything that is not printable
+/// ASCII as `?`: the text is storage identity for the analyzer, not a value it
+/// computes with.
+static std::string literalBytes(const StringLiteral *Lit) {
+  if (Lit->getCharByteWidth() == 1)
+    return Lit->getString().str();
+  std::string Out;
+  for (unsigned I = 0; I < Lit->getLength(); ++I) {
+    uint32_t Unit = Lit->getCodeUnit(I);
+    Out += (Unit >= 0x20 && Unit < 0x7f) ? static_cast<char>(Unit) : '?';
+  }
+  return Out;
+}
+
 // ---------------------------------------------------------------- bookkeeping
 
 void FunctionLowering::fail(const std::string &Reason) {
@@ -889,7 +909,7 @@ std::string FunctionLowering::lvalue(const Expr *E) {
   // containing a logging call was refused outright, and a refused procedure is
   // invisible to every checker.
   if (const auto *Lit = dyn_cast<StringLiteral>(E))
-    return quote(Lit->getString().str());
+    return quote(literalBytes(Lit));
 
   // `__func__`, `__FUNCTION__`, `__PRETTY_FUNCTION__`. Clang has already
   // worked out the text; it is a string literal in static storage like any
@@ -897,7 +917,7 @@ std::string FunctionLowering::lvalue(const Expr *E) {
   // string literals were needed for.
   if (const auto *Predefined = dyn_cast<PredefinedExpr>(E))
     if (const StringLiteral *Name = Predefined->getFunctionName())
-      return quote(Name->getString().str());
+      return quote(literalBytes(Name));
 
   // `(struct Point){1, 2}` — an initializer list that needs somewhere to live.
   // Unlike a declaration's initializer it has no variable of its own, so it
@@ -1354,7 +1374,7 @@ std::string FunctionLowering::rvalue(const Expr *E) {
     return Out;
   }
   if (const auto *Lit = dyn_cast<StringLiteral>(E))
-    return quote(Lit->getString().str());
+    return quote(literalBytes(Lit));
 
   if (const auto *Cast = dyn_cast<ImplicitCastExpr>(E)) {
     switch (Cast->getCastKind()) {

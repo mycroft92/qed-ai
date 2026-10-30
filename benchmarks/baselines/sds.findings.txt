@@ -1,12 +1,11 @@
 corpus:      sds
-findings:    20
-by default:  20
+findings:    19
+by default:  19
 
 by issue type:
     17  unchecked-allocation
-     3  memory-leak
+     2  memory-leak
 
-  sds.c:860:32                 memory-leak              sdssplitlen
   sds.c:906:24                 unchecked-allocation     sdscatrepr
   sds.c:907:24                 unchecked-allocation     sdscatrepr
   sds.c:908:24                 unchecked-allocation     sdscatrepr

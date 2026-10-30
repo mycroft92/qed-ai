@@ -1,0 +1,32 @@
+.language = c
+.source = "wide_strings.c"
+
+define wide_literal() : i32 !8:5 {
+  local &w : *i32;
+  local &n : *i8;
+  local &and_0 : i32;
+
+  #entry [start]:
+    var_begin &w : *i32 !9:18
+    store &w <- "wide ?" : *i32 !9:22
+    var_begin &n : *i8 !10:15
+    store &n <- "narrow" : *i8 !10:19
+    %n0 = load &w : *i32 !11:10
+    store &and_0 <- 0 : i32 !11:10
+    jmp #and_rhs_1, #and_skip_2
+
+  #and_rhs_1 [prune]:
+    prune [bool] %n0 != (*i32) (*void) 0 !11:10
+    %n1 = load &n : *i8 !11:23
+    store &and_0 <- %n1 != (*i8) (*void) 0 : i32 !11:10
+    jmp #and_join_3
+
+  #and_skip_2 [prune]:
+    prune [bool] not %n0 != (*i32) (*void) 0 !11:10
+    jmp #and_join_3
+
+  #and_join_3 [join]:
+    %n2 = load &and_0 : i32 !11:10
+    exit_scope &w, &n !11:3
+    ret %n2
+}

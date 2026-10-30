@@ -933,6 +933,9 @@ pub struct HeapAnalysis<V, C = NoCallees> {
     /// what lets [`Access::Index`] resolve `a[1]` written in two places to one
     /// edge.
     literals: RefCell<HashMap<i128, AbsVal>>,
+    /// The literals that were used as pointers. A separate value from the integer
+    /// of the same number — see [`as_pointer`](Self::as_pointer).
+    pointer_literals: RefCell<HashMap<i128, AbsVal>>,
     /// What each callee did to memory, when it is known.
     callees: C,
     marker: PhantomData<fn() -> V>,
@@ -956,6 +959,7 @@ impl<V: Portable, C: Callees> HeapAnalysis<V, C> {
         HeapAnalysis {
             generator: AbsValGen::new(),
             literals: RefCell::new(HashMap::new()),
+            pointer_literals: RefCell::new(HashMap::new()),
             callees,
             marker: PhantomData,
         }
@@ -970,6 +974,38 @@ impl<V: Portable, C: Callees> HeapAnalysis<V, C> {
     /// symbolic state, and what a budget on it would read.
     pub fn allocated(&self) -> u32 {
         self.generator.count()
+    }
+
+    /// `value`, used as a pointer: marked so, and returned.
+    ///
+    /// A literal is shared by every expression that computes it, and that is
+    /// what lets two `0`s agree. It is also why marking one as a pointer is
+    /// wrong: `char *p = NULL; int j = 0;` would make the `0` in `j` a pointer,
+    /// `j + 1` pointer arithmetic, and the loop `for (j = 0; j < 1; j++)` run
+    /// twice. (Found by Juliet's `CWE415` variant 17: every `for (i = 0; i < 1;
+    /// i++)` in a procedure that also wrote `NULL` was a second iteration.) So a
+    /// literal used as a pointer becomes its own value, with the same constraint.
+    fn as_pointer(&self, state: HeapState<V>, value: AbsVal) -> (HeapState<V>, AbsVal) {
+        let literal = self
+            .literals
+            .borrow()
+            .iter()
+            .find(|(_, shared)| **shared == value)
+            .map(|(literal, _)| *literal);
+        match literal {
+            None => (state.mark_pointer(value), value),
+            Some(literal) => {
+                let pointer = *self
+                    .pointer_literals
+                    .borrow_mut()
+                    .entry(literal)
+                    .or_insert_with(|| self.generator.fresh());
+                (
+                    state.constrain(pointer, V::constant(literal)).mark_pointer(pointer),
+                    pointer,
+                )
+            }
+        }
     }
 
     /// The value denoting the literal `literal`, constrained to it.
@@ -1150,7 +1186,7 @@ impl<V: Portable, C: Callees> HeapAnalysis<V, C> {
                             (state.constrain(narrowed, range), narrowed)
                         }
                     }
-                    TyKind::Ptr(_) => (state.mark_pointer(value), value),
+                    TyKind::Ptr(_) => self.as_pointer(state, value),
                     _ => (state, value),
                 }
             }
@@ -1243,10 +1279,10 @@ impl<V: Portable, C: Callees> HeapAnalysis<V, C> {
                 };
                 let (state, address) = self.eval(state, exp);
                 let (state, value) = self.access(state, address, Access::Deref);
-                let state = if matches!(ty.kind(), TyKind::Ptr(_)) {
-                    state.mark_pointer(value)
+                let (state, value) = if matches!(ty.kind(), TyKind::Ptr(_)) {
+                    self.as_pointer(state, value)
                 } else {
-                    state
+                    (state, value)
                 };
                 StepResult::continuing(state.bind(Place::Temp(*id), value), faults)
             }
@@ -1258,10 +1294,10 @@ impl<V: Portable, C: Callees> HeapAnalysis<V, C> {
                 };
                 let (state, address) = self.eval(state, lhs);
                 let (state, value) = self.eval(state, rhs);
-                let state = if matches!(ty.kind(), TyKind::Ptr(_)) {
-                    state.mark_pointer(value)
+                let (state, value) = if matches!(ty.kind(), TyKind::Ptr(_)) {
+                    self.as_pointer(state, value)
                 } else {
-                    state
+                    (state, value)
                 };
                 let state = state.set_edge(address, Access::Deref, value);
                 let state = state.mark_written(address);
@@ -1282,17 +1318,29 @@ impl<V: Portable, C: Callees> HeapAnalysis<V, C> {
                 ret_ty,
                 callee,
                 args,
+                flags,
                 loc,
                 ..
             } => {
                 let mut result = self.call(state, *ret, callee, args, *loc);
+                // The path ends at a call that does not return (`exit`,
+                // `abort`). Without this `if (p == NULL) { exit(1); }` is not a
+                // null check: the analysis would carry on to the dereference
+                // with `p` still null. Nothing is reported as leaked either —
+                // the process is gone, and that is not a return.
+                if flags.no_return {
+                    result.next.clear();
+                }
                 // A pointer-typed result is a pointer, whatever produced it.
                 if let (Some(id), TyKind::Ptr(_)) = (ret, ret_ty.kind()) {
                     result.next = result
                         .next
                         .into_iter()
                         .map(|next| match next.binding(Place::Temp(*id)) {
-                            Some(value) => next.mark_pointer(value),
+                            Some(value) => {
+                                let (next, pointer) = self.as_pointer(next, value);
+                                next.bind(Place::Temp(*id), pointer)
+                            }
                             None => next,
                         })
                         .collect();

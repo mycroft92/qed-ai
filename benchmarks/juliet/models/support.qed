@@ -1,0 +1,54 @@
+// Juliet's support library (testcasesupport/io.c), described rather than compiled.
+//
+// io.c cannot be lowered: it prints wide strings, and the Clang plugin asserts on
+// a wide string literal. That is a frontend gap, recorded in
+// benchmarks/juliet/README.md. Until it is closed, these stand in for the three
+// things the test cases depend on:
+//
+//   * the flow-control helpers that make "if (globalReturnsTrue())" opaque to a
+//     compiler but not to an analysis that can see through the call;
+//   * the printers, which are where Juliet's "use" of freed or null data happens:
+//     printLine reads the string it is given.
+.language = c
+
+define globalReturnsTrue() : i32 !0:0 {
+  #entry [start]:
+    ret 1
+}
+
+define globalReturnsFalse() : i32 !0:0 {
+  #entry [start]:
+    ret 0
+}
+
+define globalReturnsTrueOrFalse() : i32 !0:0 {
+  #entry [start]:
+    %n0 = call __qed_nondet() : i32 !0:0
+    ret %n0
+}
+
+define printLine(&line : *i8) : void !0:0 {
+  #entry [start]:
+    %n0 = load &line : *i8 !0:0
+    jmp #nonnull, #null
+  #nonnull [prune]:
+    prune [if] %n0 !0:0
+    %n1 = load %n0 : i8 !0:0
+    ret
+  #null [prune]:
+    prune [if] not %n0 !0:0
+    ret
+}
+
+define printWLine(&line : *i32) : void !0:0 {
+  #entry [start]:
+    %n0 = load &line : *i32 !0:0
+    jmp #nonnull, #null
+  #nonnull [prune]:
+    prune [if] %n0 !0:0
+    %n1 = load %n0 : i32 !0:0
+    ret
+  #null [prune]:
+    prune [if] not %n0 !0:0
+    ret
+}
