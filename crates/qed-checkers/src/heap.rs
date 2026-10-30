@@ -545,6 +545,18 @@ fn approximations_of(
         });
     }
 
+    // A loop left by summary was abstracted: its counter set to the exit value
+    // and what its body wrote forgotten. Paths through it are not real
+    // executions, and the finding should not read as though they were.
+    for summarized in &exploration.summarized {
+        let node = proc.node(summarized.node);
+        let at = std::iter::once(node.loc)
+            .chain(node.instrs.iter().map(|instr| instr.loc()))
+            .find(|loc| loc.line != 0)
+            .unwrap_or(node.loc);
+        out.push(Approximation::WidenedLoop { at });
+    }
+
     let mut missing: Vec<Procname> = Vec::new();
     for node in proc.nodes() {
         for instr in &node.instrs {

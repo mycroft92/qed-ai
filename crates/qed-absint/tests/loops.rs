@@ -388,3 +388,60 @@ define f() : void {
     let inner_writes: Vec<_> = inner.writes.pvars.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(inner_writes, ["s"]);
 }
+
+/// `int *data = ...; for (i = 0; i < 100; i++) <store>;`, the store spliced in.
+fn filling(store: &str) -> String {
+    format!(
+        "\
+define f() : void {{
+  local &i : i32;
+  local &data : *i32;
+  #entry [start]:
+    store &i <- 0 : i32
+    jmp #head
+  #head [join]:
+    %n0 = load &i : i32
+    jmp #body, #out
+  #body [prune]:
+    prune [for] (%n0 < 100)
+{store}
+    jmp #step
+  #out [prune]:
+    prune [for] not (%n0 < 100)
+    jmp #after
+  #step:
+    %n2 = load &i : i32
+    store &i <- (%n2 + 1) : i32
+    jmp #head
+  #after [join]:
+    ret
+}}"
+    )
+}
+
+#[test]
+fn a_store_through_an_unchanging_pointer_is_a_write_of_its_pointee() {
+    let l = only_counted(&filling(
+        "    %n1 = load &data : *i32\n    %n3 = load &i : i32\n    store %n1[%n3] <- 5 : i32",
+    ));
+    assert!(l.writes.is_exact(), "{:?}", l.writes);
+    let through: Vec<_> = l.writes.through.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(through, ["data"]);
+    assert!(l.writes.pvars.is_empty());
+}
+
+#[test]
+fn a_pointer_the_loop_moves_is_not_one_pointee() {
+    let l = only_counted(&filling(
+        "    %n1 = load &data : *i32\n    store %n1[0] <- 5 : i32\n    store &data <- (%n1 + 4) : *i32",
+    ));
+    assert!(l.writes.indirect, "{:?}", l.writes);
+    assert!(!l.writes.is_exact());
+}
+
+#[test]
+fn a_store_through_a_computed_address_is_indirect() {
+    let l = only_counted(&filling("    store (%n0 + 8)[0] <- 5 : i32"));
+    assert!(l.writes.indirect);
+    assert!(l.writes.through.is_empty());
+}

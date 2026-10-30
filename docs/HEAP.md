@@ -783,3 +783,43 @@ bite: a `for (i = 0; i < 100; i++)` initialization loop is exactly 100 iteration
 and `unroll` is 3, so nothing after one is reached. Juliet's CWE416 recall went from
 118 of 138 to 58 on fixing it. That is now the largest known recall loss, and the
 next decision in this document (`benchmarks/juliet/README.md`, item 1).
+
+**26. A counted loop is left by summary, and the finding says so.** The decision
+item 25 asked for. `qed-absint::loops` recognizes a loop whose guard compares a
+local with a constant and whose body steps it by a constant (`for (i = 0; i < 100;
+i++)`, `i <= n`, counting down, `!=` when the step lands on it). When a path
+arrives at such a head past `unroll`, `HeapAnalysis::leave_loop` sets the counter
+to the value at which the guard fails and forgets what the body writes, and the
+path continues from there. The guard's own `prune`s then do the rest: the body's
+refutes, the exit's holds. Juliet's CWE416 recall is back to 118 of 138 with no
+new false positive, and the pinned corpora's findings baselines are unchanged.
+
+This is the first place the engine stops being under-approximate. A path through a
+summarized loop is not one real execution: the body's stores became "something was
+stored here". Three things keep that honest.
+
+- It is recorded. `Exploration::summarized` counts the paths that left each loop
+  this way, as `truncations` counts cuts, and the checker attaches
+  `Approximation::WidenedLoop` to every finding of a procedure that did it. A
+  finding that never crossed a summarized loop is as real as before.
+- It refuses what it cannot name. A body that calls anything or stores through
+  an address the loop changes (`*p++ = x`) is not summarized, and the path is cut
+  as before. So is a counter that is not a known constant, and a forgotten
+  variable that holds or reaches a pointer: dropping the only reference to an
+  allocation would invent a leak, and an alias would read a stale cell.
+- It forgets by name. A direct write (`a[i] = x`) forgets the variable; a write
+  through an unchanging pointer (`p[i] = x`) forgets what `p` points to, which
+  every alias shares because the graph is keyed by value. Both are marked written,
+  so the array does not read as uninitialized afterwards.
+
+A loop that runs at most `unroll` times is simply run, exactly, and a head arrived
+at with the counter already past its bound is not counted against the budget (the
+final guard test used to cost one visit, so a three-iteration loop was cut).
+
+**Open.** A pointer to an element taken *before* the loop still sees the old cell.
+A procedure's `HeapSummary` is built from exits that may have crossed a summarized
+loop, and `bug_summaries/004` is the warning about summaries that describe runs
+that cannot happen; nothing here has been seen to cause one, but nothing rules it
+out. Loops with a `break` or `return` inside, symbolic bounds and pointer-valued
+bodies are still cut. The recognition lives in `qed-absint`, not the heap domain,
+so a fixpoint domain can widen to the exit value instead of to infinity.

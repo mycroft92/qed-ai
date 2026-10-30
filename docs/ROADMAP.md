@@ -265,6 +265,19 @@ never unified, so an allocation stored at one is treated as escaped rather than
 leaked. Recursion is iterated by the driver, not joined (`HEAP.md` §7). None of
 these produces a wrong finding; each costs one.
 
+**Target architecture, not scheduled: sound first, confirm second.** The heap
+checker is under-approximate, and loop summaries (`HEAP.md` item 26) are the first
+place it over-approximates. The shape this points at: an over-approximating pass
+finds every *candidate* defect, and the path engine tries to confirm each one by
+finding a real path to it. A confirmed candidate is reported as a real path; an
+unconfirmed one is reported as possible, with its approximation attached. That
+states rule 7 per finding instead of per checker, and it is what lets a
+`Sound` checker coexist with a low false-positive rate. It waits on an
+over-approximating heap domain — summarized recursive structures, which is shape
+analysis — and cheap enough for `leq`, `join` and `widen` to run per node per
+iteration (rule 4). Nothing in wave 1 needs it. The loop-shape recognition in
+`qed-absint::loops` is built to be reused by it.
+
 ### Wave 2 — preconditions (**P**) — **mostly absorbed into wave 1**
 
 | Checker | Infer origin | State |

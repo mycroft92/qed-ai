@@ -78,14 +78,21 @@ pub struct CountedLoop {
 pub struct Writes {
     /// Variables stored to directly, or through a field or index of them.
     pub pvars: BTreeSet<Pvar>,
-    /// A store through an address that is not a named variable: a pointer.
+    /// Pointer variables whose pointee the body stores through, as in
+    /// `p[i] = x` or `*p = x` with `p` itself unchanged by the loop. What `p`
+    /// points to is a region of memory the summary can name; see
+    /// [`HeapAnalysis::leave_loop`](crate::domains::heap::HeapAnalysis::leave_loop).
+    pub through: BTreeSet<Pvar>,
+    /// A store through an address the body does not keep fixed: a pointer that
+    /// is computed, or one the loop itself moves.
     pub indirect: bool,
     /// The body calls something, and a call may write anything reachable.
     pub calls: bool,
 }
 
 impl Writes {
-    /// Whether the body provably writes nothing but named variables.
+    /// Whether every place the body may write is one the summary can name:
+    /// a variable, or what an unchanging pointer variable points to.
     pub fn is_exact(&self) -> bool {
         !self.indirect && !self.calls
     }
@@ -180,10 +187,12 @@ fn recognize(proc: &Procdesc, component: &WtoComponent) -> Result<CountedLoop, R
         return Err(Rejection::GuardNotCounter);
     };
     let (temp, op, bound) = match (&**lhs, &**rhs) {
-        (Exp::Var(t), Exp::Const(Const::Int(b))) => (*t, *op, *b),
-        (Exp::Const(Const::Int(b)), Exp::Var(t)) => {
-            (*t, flip(*op).ok_or(Rejection::GuardNotCounter)?, *b)
-        }
+        (Exp::Var(t), c) if constant(c).is_some() => (*t, *op, constant(c).unwrap_or_default()),
+        (c, Exp::Var(t)) if constant(c).is_some() => (
+            *t,
+            flip(*op).ok_or(Rejection::GuardNotCounter)?,
+            constant(c).unwrap_or_default(),
+        ),
         _ => return Err(Rejection::GuardNotCounter),
     };
     let guard = if *true_branch {
@@ -294,7 +303,7 @@ fn find_step(proc: &Procdesc, nodes: &BTreeSet<NodeId>, counter: Pvar) -> Result
             if found.is_some() {
                 return Err(Rejection::NoStep);
             }
-            found = Some(step_of(proc, id, rhs, counter).ok_or(Rejection::NoStep)?);
+            found = Some(step_of(proc, nodes, rhs, counter).ok_or(Rejection::NoStep)?);
         }
     }
     match found {
@@ -303,19 +312,35 @@ fn find_step(proc: &Procdesc, nodes: &BTreeSet<NodeId>, counter: Pvar) -> Result
     }
 }
 
-/// `t + c`, `c + t` or `t - c`, where `t` was loaded from `counter` in `node`.
-fn step_of(proc: &Procdesc, node: NodeId, rhs: &Exp, counter: Pvar) -> Option<i128> {
+/// `t + c`, `c + t` or `t - c`, where `t` was loaded from `counter` in the loop.
+///
+/// Anywhere in the loop, not only beside the store: with one store to the
+/// counter per iteration, a temporary loaded from it earlier in the same
+/// iteration still holds its value when the store runs. The head's own load,
+/// reused by the step, is the common case.
+fn step_of(proc: &Procdesc, nodes: &BTreeSet<NodeId>, rhs: &Exp, counter: Pvar) -> Option<i128> {
     let from_counter = |exp: &Exp| match exp {
-        Exp::Var(t) => loaded_pvar(proc, node, *t).is_some_and(|(p, _)| p == counter),
+        Exp::Var(t) => nodes
+            .iter()
+            .any(|&node| loaded_pvar(proc, node, *t).is_some_and(|(p, _)| p == counter)),
         _ => false,
     };
     let Exp::BinOp(op, a, b) = rhs else {
         return None;
     };
     match (op, &**a, &**b) {
-        (BinOp::Add, v, Exp::Const(Const::Int(c))) if from_counter(v) => Some(*c),
-        (BinOp::Add, Exp::Const(Const::Int(c)), v) if from_counter(v) => Some(*c),
-        (BinOp::Sub, v, Exp::Const(Const::Int(c))) if from_counter(v) => c.checked_neg(),
+        (BinOp::Add, v, c) if from_counter(v) => constant(c),
+        (BinOp::Add, c, v) if from_counter(v) => constant(c),
+        (BinOp::Sub, v, c) if from_counter(v) => constant(c)?.checked_neg(),
+        _ => None,
+    }
+}
+
+/// An integer literal, through the casts C writes around one: `(u64) 100`.
+fn constant(exp: &Exp) -> Option<i128> {
+    match exp {
+        Exp::Const(Const::Int(value)) => Some(*value),
+        Exp::Cast(_, inner) => constant(inner),
         _ => None,
     }
 }
@@ -376,14 +401,42 @@ fn writes(proc: &Procdesc, nodes: &BTreeSet<NodeId>, counter: Pvar) -> Writes {
                     Some(pvar) => {
                         out.pvars.insert(pvar);
                     }
-                    None => out.indirect = true,
+                    None => match pointer_variable(proc, nodes, lhs) {
+                        Some(pvar) => {
+                            out.through.insert(pvar);
+                        }
+                        None => out.indirect = true,
+                    },
                 },
                 Instr::Call { .. } => out.calls = true,
                 _ => {}
             }
         }
     }
+    // A pointer the loop also writes is not one pointee: `*p++ = x` writes a
+    // different cell each iteration, and the cell the summary would forget is
+    // only the last one's.
+    if out
+        .through
+        .iter()
+        .any(|p| *p == counter || out.pvars.contains(p))
+    {
+        out.indirect = true;
+    }
     out
+}
+
+/// The pointer variable an address goes through: `p` in `p[i]`, `p->f` and
+/// `*p`, where the pointer was read from `p` somewhere in the loop.
+fn pointer_variable(proc: &Procdesc, nodes: &BTreeSet<NodeId>, address: &Exp) -> Option<Pvar> {
+    match address {
+        Exp::Var(temp) => nodes
+            .iter()
+            .find_map(|&node| loaded_pvar(proc, node, *temp))
+            .map(|(pvar, _)| pvar),
+        Exp::Lfield(base, ..) | Exp::Lindex(base, _) => pointer_variable(proc, nodes, base),
+        _ => None,
+    }
 }
 
 /// The variable an address is inside, if it is inside one by name.

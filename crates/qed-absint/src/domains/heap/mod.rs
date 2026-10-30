@@ -87,6 +87,7 @@ pub use summary::{Callees, HeapSummary, NoCallees, Portable, Spec};
 use crate::combinators::InvertedMap;
 use crate::domain::LatticeValue;
 use crate::domains::scalar::{Place, ScalarValue};
+use crate::loops::CountedLoop;
 use qed_ir::{BinOp, Const, Exp, Instr, Loc, Metadata, Procname, Pvar, PvarKind, TyKind, UnOp};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -1018,6 +1019,93 @@ impl<V: Portable, C: Callees> HeapAnalysis<V, C> {
         // The constraint is recorded per state even though the value is shared:
         // a state is what carries what is known, and a caller holds several.
         (state.constrain(value, V::constant(literal)), value)
+    }
+
+    /// `state` as it is after a counted loop has run to its end, or `None` when
+    /// that cannot be said safely. The flag says whether the loop was
+    /// summarized; it is `false` when the counter was already at its exit
+    /// value and the state comes back unchanged.
+    ///
+    /// The counter is set to the value at which the guard fails, and every
+    /// variable the body writes, and everything it writes through an unchanging
+    /// pointer, is forgotten ([`HeapState::forget_contents`]) and marked
+    /// written. That over-approximates the loop: the body's
+    /// stores are replaced by "something was stored here", which keeps the
+    /// array initialized and loses what it holds.
+    ///
+    /// `None`, leaving the caller to cut the path as it would have, when:
+    ///
+    /// - the body calls something, or stores through an address it does not
+    ///   keep fixed ([`Writes::is_exact`]): what it may have changed is not a
+    ///   list of names;
+    /// - the counter is not a known constant in `state`, so there is no exit
+    ///   value to compute;
+    /// - a variable to forget holds, or reaches, a pointer. Forgetting the only
+    ///   reference to an allocation would make it a leak the program does not
+    ///   have, and a pointer into it that survives elsewhere would read a stale
+    ///   cell. Neither is worth the false report.
+    ///
+    /// Not checked: a pointer taken to an element of a forgotten array *before*
+    /// the loop and read after it still sees the old cell.
+    pub fn leave_loop(
+        &self,
+        state: &HeapState<V>,
+        counted: &CountedLoop,
+    ) -> Option<(HeapState<V>, bool)> {
+        let counter = state.binding(Place::Var(counted.counter))?;
+        let cell = state.target(counter, Access::Deref)?;
+        let current = state.constraint(cell).as_constant()?;
+        let exit = counted.exit_value(current)?;
+        // The guard already fails: nothing is left to run, so nothing is
+        // summarized and the state is exactly as it was.
+        if exit == current {
+            return Some((state.clone(), false));
+        }
+        if !counted.writes.is_exact() {
+            return None;
+        }
+
+        let mut next = state.clone();
+        for &pvar in &counted.writes.pvars {
+            let (bound, address) = self.lookup(next, Place::Var(pvar));
+            next = bound;
+            if self
+                .reachable(&next, &[address])
+                .into_iter()
+                .any(|value| next.is_pointer(value))
+            {
+                return None;
+            }
+            next = self
+                .initialized(next.forget_contents(address), address)
+                .mark_written(address);
+        }
+
+        // What an unchanging pointer points to. The same forgetting, applied to
+        // the pointee: every alias of it shares the one value, so none keeps a
+        // stale cell. A pointer the loop never read has no pointee yet, and
+        // nothing was written through it.
+        for &pvar in &counted.writes.through {
+            let (bound, address) = self.lookup(next, Place::Var(pvar));
+            next = bound;
+            let Some(pointee) = next.target(address, Access::Deref) else {
+                continue;
+            };
+            let inside = self.reachable(&next, &[pointee]);
+            if inside[1..].iter().any(|value| next.is_pointer(*value)) {
+                return None;
+            }
+            next = self
+                .initialized(next.forget_contents(pointee), pointee)
+                .mark_written(pointee);
+        }
+
+        let (next, value) = self.literal(next, exit);
+        Some((
+            next.set_edge(counter, Access::Deref, value)
+                .mark_written(counter),
+            true,
+        ))
     }
 
     /// Follow `base --access-->`, materializing the edge if it is not there.

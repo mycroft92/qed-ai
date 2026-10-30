@@ -1,7 +1,7 @@
 corpus:    cxx_stdlib
 source:    benchmarks/local/cxx_stdlib
 lowered:   8 / 13 procedures (61.5%)
-types:     10
+types:     11
 globals:   0
 
 refused, by reason:

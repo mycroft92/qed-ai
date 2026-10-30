@@ -727,7 +727,49 @@ define f() : i32 !1:1 {
 #[test]
 fn a_search_that_hit_a_budget_says_so_on_its_findings() {
     // A loop whose state changes every iteration, so only the unrolling limit
-    // stops it; the null dereference before it is still real.
+    // stops it, and whose bound is not a constant, so it cannot be left by
+    // summary. The null dereference before it is still real.
+    let run = analyze(
+        r#"
+.language = c
+define f(&m : i32) : i32 !1:1 {
+  local &i : i32;
+  #entry [start]:
+    var_begin &i : i32 !2:3
+    store &i <- 0 : i32 !2:7
+    %p = call __qed_alloc() : *i32 !3:7
+    store %p <- 1 : i32 !4:3
+    jmp #head
+  #head [join]:
+    %n0 = load &i : i32 !5:10
+    %n1 = load &m : i32 !5:10
+    jmp #body, #out
+  #body [prune]:
+    prune [if] (%n0 < %n1)
+    store &i <- (%n0 + 1) : i32 !5:20
+    jmp #head
+  #out [prune]:
+    prune [if] not (%n0 < %n1)
+    ret 0
+}
+"#,
+    );
+    let issue = &run.of("unchecked-allocation")[0];
+    assert!(
+        issue
+            .approximations
+            .iter()
+            .any(|a| matches!(a, Approximation::SearchTruncated { budget, .. } if budget == "unroll")),
+        "{:?}",
+        issue.approximations
+    );
+}
+
+#[test]
+fn a_loop_left_by_summary_says_so_on_its_findings() {
+    // A counting loop to 100 is far past the unrolling limit, so it is left by
+    // summary. The null dereference before it is still real, and the finding
+    // says the loop after it was abstracted.
     let run = analyze(
         r#"
 .language = c
@@ -757,8 +799,16 @@ define f() : i32 !1:1 {
         issue
             .approximations
             .iter()
-            .any(|a| matches!(a, Approximation::SearchTruncated { budget, .. } if budget == "unroll")),
+            .any(|a| matches!(a, Approximation::WidenedLoop { .. })),
         "{:?}",
+        issue.approximations
+    );
+    assert!(
+        !issue
+            .approximations
+            .iter()
+            .any(|a| matches!(a, Approximation::SearchTruncated { .. })),
+        "nothing was cut: {:?}",
         issue.approximations
     );
 }

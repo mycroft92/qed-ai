@@ -58,15 +58,12 @@ was an `unchecked-allocation`. A `NULL` anywhere in a procedure turned every int
 (`qed-absint/bug_summaries/006`). That last fix **cost recall**: CWE416 fell from
 118 to 58, because the old number depended on counters being unknowable.
 
-**1. A counted loop cuts every path through it (recall).** `for (i = 0; i < 100;
-i++) data[i] = 5;` is exactly 100 iterations and `unroll` is 3, so nothing after it
-is reached. This is the CWE416 `int`/`long`/`int64_t`/`struct` misses, and it will
-be most of real code's "initialize a buffer, then use it". `docs/HEAP.md` §11 item 7
-predicted the cut and called it the posture working; the evidence says it is the
-largest recall loss. The `paths` budget counts admissions per node over the whole
-exploration, so simply raising `unroll` spends it on one path. It wants a loop
-decision: summarize a loop whose condition is a constant bound, or exit a loop at
-the bound with what it writes forgotten and say so on the finding.
+**1. A counted loop cuts every path through it (recall). Fixed.** `for (i = 0; i <
+100; i++) data[i] = 5;` is 100 iterations and `unroll` is 3, so nothing after it was
+reached. Counted loops are now left by summary and the finding carries
+`WidenedLoop` (`docs/HEAP.md` §11 item 26): CWE416 is back to 118 of 138. What is
+still cut is a loop with a `break` or `return`, a symbolic bound, or a body that
+calls something.
 
 **2. Constants the analysis cannot see (false positives).** Flow variants 04–14
 branch on a value that is fixed but not written as a literal. `static const int

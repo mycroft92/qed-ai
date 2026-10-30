@@ -55,6 +55,8 @@
 use crate::combinators::Effort;
 use crate::domains::heap::{AbsVal, Callees, Fault, HeapAnalysis, HeapState, Portable};
 use crate::domains::scalar::{Place, ScalarValue};
+use crate::loops::{self, LoopShapes};
+use crate::wto::Wto;
 use imbl::HashMap as PersistentMap;
 use qed_ir::{Instr, JumpTarget, NodeId, Procdesc, Terminator};
 use std::collections::{BTreeMap, VecDeque};
@@ -145,6 +147,10 @@ pub struct Exploration<V: ScalarValue> {
     /// Every bug found, with where. The same bug on many paths appears once per
     /// path; a checker that reports one finding per site deduplicates.
     pub faults: Vec<Located>,
+    /// Every counted loop a path left by summary instead of by running it, in
+    /// node order. A finding on a path that did so rests on that loop having
+    /// been abstracted, and a checker says so ([`Summarized`]).
+    pub summarized: Vec<Summarized>,
     /// Paths ended by a `prune` that cannot hold.
     pub refuted: u32,
     /// States skipped because one already explored covers them.
@@ -158,6 +164,22 @@ impl<V: ScalarValue> Exploration<V> {
     pub fn complete(&self) -> bool {
         self.truncations.is_empty()
     }
+}
+
+/// A counted loop that paths left by summary.
+///
+/// The counter was set to its exit value and the places the body writes were
+/// forgotten ([`HeapAnalysis::leave_loop`]). That is an over-approximation of
+/// the loop, so a path through it is no longer one real execution, and the
+/// engine's "every state is a real path" claim holds only for paths that never
+/// appear here. Recorded the way [`Truncation`] is, for the same reason: the
+/// only evidence is the record.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Summarized {
+    /// The loop head.
+    pub node: NodeId,
+    /// How many paths left this loop that way.
+    pub count: u32,
 }
 
 /// A fault and the instruction it was found at.
@@ -202,12 +224,14 @@ pub fn explore_observed<V: Portable, C: Callees>(
         dropped: BTreeMap::new(),
         queue: VecDeque::new(),
         subsumed: 0,
+        loops: loops::analyze(proc, &Wto::build(&[proc.start()], |n| proc.node(n).succs())),
+        summarized: BTreeMap::new(),
     };
     let mut exits = Vec::new();
     let mut faults = Vec::new();
     let mut refuted = 0;
 
-    search.arrive(proc.start(), initial, &PersistentMap::new());
+    search.arrive(analysis, proc.start(), initial, &PersistentMap::new());
 
     while let Some(work) = search.queue.pop_front() {
         let node = proc.node(work.node);
@@ -273,7 +297,7 @@ pub fn explore_observed<V: Portable, C: Callees>(
                 Terminator::Jump(targets) => {
                     for target in targets {
                         let arrived = bind_params(analysis, proc, &state, target);
-                        search.arrive(target.node, arrived, &work.visits);
+                        search.arrive(analysis, target.node, arrived, &work.visits);
                     }
                 }
                 Terminator::Ret(_) => exits.push(Exit {
@@ -308,6 +332,11 @@ pub fn explore_observed<V: Portable, C: Callees>(
             })
             .collect(),
         faults,
+        summarized: search
+            .summarized
+            .into_iter()
+            .map(|(node, count)| Summarized { node, count })
+            .collect(),
         refuted,
         subsumed: search.subsumed,
     }
@@ -396,15 +425,51 @@ struct Search<V: ScalarValue> {
     dropped: BTreeMap<(Budget, NodeId), u32>,
     queue: VecDeque<Work<V>>,
     subsumed: u32,
+    loops: LoopShapes,
+    summarized: BTreeMap<NodeId, u32>,
 }
 
 impl<V: ScalarValue> Search<V> {
     /// A state reaches `node`: admit it, or record why not.
-    fn arrive(&mut self, node: NodeId, state: HeapState<V>, visits: &PersistentMap<NodeId, u32>) {
-        let seen = visits.get(&node).copied().unwrap_or(0) + 1;
+    ///
+    /// A state past the unroll bound at the head of a counted loop is not
+    /// dropped when the loop can be left by summary: it continues from the
+    /// head with the counter at its exit value, where the guard fails and the
+    /// code after the loop is reached. Otherwise it is dropped, as before.
+    fn arrive<C: Callees>(
+        &mut self,
+        analysis: &HeapAnalysis<V, C>,
+        node: NodeId,
+        state: HeapState<V>,
+        visits: &PersistentMap<NodeId, u32>,
+    ) where
+        V: Portable,
+    {
+        let mut seen = visits.get(&node).copied().unwrap_or(0) + 1;
+        let mut state = state;
+        let mut visits = visits.clone();
         if seen > self.budgets.unroll {
-            *self.dropped.entry((Budget::Unroll, node)).or_insert(0) += 1;
-            return;
+            let left = self
+                .loops
+                .at(node)
+                .and_then(|counted| Some((counted, analysis.leave_loop(&state, counted)?)));
+            let Some((counted, (left, summarized))) = left else {
+                *self.dropped.entry((Budget::Unroll, node)).or_insert(0) += 1;
+                return;
+            };
+            if summarized {
+                *self.summarized.entry(node).or_insert(0) += 1;
+            }
+            state = left;
+            // The loop is over on this path, run or summarized: the guard
+            // fails at the head, the body's prune refutes, the exit's holds.
+            // Counts left over from the iterations would cut the body before
+            // its prune could refute it, and report a truncation for a path
+            // that was never going to run.
+            for inner in &counted.nodes {
+                visits = visits.without(inner);
+            }
+            seen = 1;
         }
 
         let slot = node.0 as usize;

@@ -201,32 +201,32 @@ define f(&n : i32) : i32 {
 }
 
 #[test]
-fn a_counting_loop_is_unrolled_to_the_budget_and_the_cut_is_reported() {
+fn a_loop_that_is_not_counted_is_unrolled_to_the_budget_and_the_cut_is_reported() {
     // `i` takes a new value every iteration, so no state covers the next and
-    // only the unrolling limit stops it.
+    // only the unrolling limit stops it. The bound is read from a variable, so
+    // the loop is not a counted one and there is no summary to leave it by.
     let source = "\
-define f() : i32 {
+define f(&m : i32) : i32 {
   local &i : i32;
   #entry [start]:
     store &i <- 0 : i32
     jmp #head
   #head [join]:
     %n0 = load &i : i32
+    %n1 = load &m : i32
     jmp #body, #out
   #body [prune]:
-    prune [if] (%n0 < 100)
+    prune [if] (%n0 < %n1)
     store &i <- (%n0 + 1) : i32
     jmp #head
   #out [prune]:
-    prune [if] not (%n0 < 100)
+    prune [if] not (%n0 < %n1)
     ret %n0
 }
 ";
     let exploration = run(source, Budgets { paths: 100, unroll: 3 });
 
     // It terminates, which is the point: no widening, and a finite answer.
-    // Every path that left the loop was cut first, because 100 iterations is
-    // far past the limit, so the exits are empty and the cut says why.
     assert!(
         exploration
             .truncations
@@ -235,6 +235,171 @@ define f() : i32 {
         "a loop cut at its unrolling limit must say so: {:?}",
         exploration.truncations
     );
+    assert!(exploration.summarized.is_empty());
+}
+
+/// `for (i = 0; i < BOUND; i += STEP) { <body> }` then `ret i`.
+fn counting_loop(bound: i32, step: i32, body: &str) -> String {
+    format!(
+        "\
+define f() : i32 {{
+  local &i : i32;
+  local &a : [8]i32;
+  #entry [start]:
+    store &i <- 0 : i32
+    jmp #head
+  #head [join]:
+    %n0 = load &i : i32
+    jmp #body, #out
+  #body [prune]:
+    prune [for] (%n0 < {bound})
+{body}
+    store &i <- (%n0 + {step}) : i32
+    jmp #head
+  #out [prune]:
+    prune [for] not (%n0 < {bound})
+    %n9 = load &i : i32
+    ret %n9
+}}
+"
+    )
+}
+
+#[test]
+fn a_counting_loop_is_left_at_its_exit_value_and_the_summary_is_reported() {
+    let exploration = run(&counting_loop(100, 1, "    store &a <- 0 : i32"), Budgets::default());
+
+    // Where it used to end in nothing, it now reaches the return, with the
+    // counter the guard failed at.
+    assert_eq!(returned(&exploration), [Some(100)]);
+    assert_eq!(exploration.summarized.len(), 1);
+    assert_eq!(exploration.summarized[0].count, 1);
+    assert!(
+        exploration.truncations.is_empty(),
+        "nothing was cut: {:?}",
+        exploration.truncations
+    );
+}
+
+#[test]
+fn the_exit_value_overshoots_a_step_that_does_not_divide_the_bound() {
+    let exploration = run(&counting_loop(100, 3, "    store &a <- 0 : i32"), Budgets::default());
+    assert_eq!(returned(&exploration), [Some(102)]);
+}
+
+#[test]
+fn a_loop_that_runs_fewer_times_than_the_bound_is_not_summarized() {
+    // Three iterations fit in the unrolling, so the loop is simply run: exact,
+    // and nothing to report.
+    let exploration = run(&counting_loop(3, 1, "    store &a <- 0 : i32"), Budgets::default());
+    assert_eq!(returned(&exploration), [Some(3)]);
+    assert!(exploration.summarized.is_empty());
+}
+
+#[test]
+fn a_loop_that_calls_something_is_still_cut() {
+    // A call may write anything, so there is no list of places to forget.
+    let exploration = run(&counting_loop(100, 1, "    call work() : void"), Budgets::default());
+    assert!(exploration.exits.is_empty());
+    assert!(exploration.summarized.is_empty());
+    assert!(exploration.truncations.iter().any(|t| t.budget == Budget::Unroll));
+}
+
+#[test]
+fn a_variable_the_loop_fills_is_initialized_after_it() {
+    use qed_absint::domains::heap::FaultKind;
+    // The loop writes `a`; reading it afterwards must not be reported as a read
+    // of something never written, which is what forgetting without marking the
+    // cell written would produce.
+    let source = counting_loop(100, 1, "    store &a <- 0 : i32").replace(
+        "    %n9 = load &i : i32\n    ret %n9",
+        "    %n8 = load &a : i32\n    ret %n8",
+    );
+    let exploration = run(&source, Budgets::default());
+    assert_eq!(exploration.summarized.len(), 1);
+    assert!(
+        exploration
+            .faults
+            .iter()
+            .all(|l| l.fault.kind != FaultKind::UninitializedRead),
+        "{:?}",
+        exploration.faults
+    );
+}
+
+#[test]
+fn a_use_after_free_after_a_fill_loop_is_still_found() {
+    use qed_absint::domains::heap::FaultKind;
+    // `data = malloc(...); for (i = 0; i < 100; i++) data[i] = 5; free(data);
+    // data[0] = 1;` — the shape most of Juliet's CWE416 cases have. The loop is
+    // 100 iterations against an unrolling of 3, so before loops were summarized
+    // nothing after it was reached.
+    let source = "\
+define f() : void {
+  local &i : i32;
+  local &data : *i32;
+  #entry [start]:
+    store &i <- 0 : i32
+    %p = call __qed_alloc(400 : u64) : *i32
+    store &data <- %p : *i32
+    jmp #head
+  #head [join]:
+    %n0 = load &i : i32
+    jmp #body, #out
+  #body [prune]:
+    prune [for] (%n0 < 100)
+    %n1 = load &data : *i32
+    %n3 = load &i : i32
+    store %n1[%n3] <- 5 : i32
+    store &i <- (%n0 + 1) : i32
+    jmp #head
+  #out [prune]:
+    prune [for] not (%n0 < 100)
+    %n4 = load &data : *i32
+    call __qed_free(%n4 : *i32) : void
+    %n5 = load &data : *i32
+    store %n5[0] <- 1 : i32
+    ret
+}
+";
+    let exploration = run(source, Budgets::default());
+    assert_eq!(exploration.summarized.len(), 1);
+    assert!(
+        exploration
+            .faults
+            .iter()
+            .any(|l| l.fault.kind == FaultKind::UseAfterFree),
+        "{:?}",
+        exploration.faults
+    );
+}
+
+#[test]
+fn a_loop_that_stores_a_pointer_is_not_summarized() {
+    // Forgetting the only reference to an allocation would invent a leak.
+    let source = "\
+define f() : i32 {
+  local &i : i32;
+  local &p : *i32;
+  #entry [start]:
+    store &i <- 0 : i32
+    jmp #head
+  #head [join]:
+    %n0 = load &i : i32
+    jmp #body, #out
+  #body [prune]:
+    prune [for] (%n0 < 100)
+    %n1 = call malloc(4 : u64) : *i8
+    store &p <- %n1 : *i8
+    store &i <- (%n0 + 1) : i32
+    jmp #head
+  #out [prune]:
+    prune [for] not (%n0 < 100)
+    ret 0
+}
+";
+    let exploration = run(source, Budgets::default());
+    assert!(exploration.summarized.is_empty());
     assert!(exploration.exits.is_empty());
 }
 
