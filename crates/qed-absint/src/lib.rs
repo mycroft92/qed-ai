@@ -33,6 +33,7 @@ pub mod domain;
 pub mod domains;
 pub mod explore;
 pub mod fixpoint;
+pub mod loops;
 pub mod replay;
 pub mod transfer;
 pub mod wto;
