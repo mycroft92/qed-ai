@@ -11,11 +11,11 @@ type Segment {
   tag : i32;
 }
 
-global @counting$counter : i32 !38:14
+global static @counting$counter : i32 = 0 !38:14
 
-global @also_counting$counter : i32 !44:14
+global static @also_counting$counter : i32 = 7 !44:14
 
-global @static_array$buf : [8]i8 !84:15
+global static @static_array$buf : [8]i8 !84:15
 
 declare puts(&p0 : *i8) : i32 !11:12
 

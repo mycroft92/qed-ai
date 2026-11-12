@@ -65,18 +65,16 @@ reached. Counted loops are now left by summary and the finding carries
 still cut is a loop with a `break` or `return`, a symbolic bound, or a body that
 calls something.
 
-**2. Constants the analysis cannot see (false positives).** Flow variants 04–14
-branch on a value that is fixed but not written as a literal. `static const int
-STATIC_CONST_FALSE = 0;`, `GLOBAL_CONST_FIVE` and `globalTrue` are globals, and the
-IR has no global initializers, so `if (STATIC_CONST_FALSE)` forks and the dead
-branch's `data = NULL; data[0]` is reported (CWE401, CWE775, and the `uninitialized`
-half of CWE457). That needs an initializer on `Global` in the IR, emitted by the
-plugin for `const` globals with constant initializers, and a read of one in the
-heap and scalar domains. Variants 08 and 11 branch on `staticReturnsFalse()` and
-`globalReturnsFalse()` instead: `uninitialized` is intraprocedural and does not read
-what a callee returns, so it needs the latent/manifest treatment the scalar
-checkers are waiting for. Variants 17, 66 and 67 account for about 35 of CWE401's
-126 false positives and have a different cause that has not been read yet.
+**2. Constants the analysis cannot see (false positives). Mostly fixed.** The IR now
+carries a global's initializer, `const` and internal linkage, and a global that never
+changes is read as its initializer (`docs/HEAP.md` §11 item 27): good-function findings
+went from 194 to 166. What is left: the scalar `uninitialized` checker does not read
+the constants (CWE457's 57); variants 08 and 11 branch on `staticReturnsFalse()` and
+`globalReturnsFalse()`, and `uninitialized` does not read what a callee returns, so
+they need the latent/manifest treatment the scalar checkers are waiting for; variants
+17, 66 and 67 are about 35 of CWE401's remaining false positives and have a different
+cause that has not been read yet; an external non-const global (`globalTrue`) is
+correctly never assumed constant.
 
 **3. Data that crosses a boundary the domain cannot follow (recall).** Flow variants
 34 (union; the plugin refuses union locals, 136 procedures), 44 and 65 (function

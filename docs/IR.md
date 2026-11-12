@@ -31,6 +31,26 @@ description of the program and becomes a description of one tool's limits.
 still need this to describe what the program says?* If the honest answer is "no,
 it is here to make one analysis easier", it belongs in that analysis.
 
+### Globals carry what the source says about their value
+
+A `Global` has an optional integer initializer (`init`), whether it is `const`
+(`readonly`), and whether it has internal linkage (`internal`, a file-scope or
+function-level `static`). In the textual form:
+
+```
+global static const @limit : i32 = 100 !3:18
+global @counter : i32 = 0 !4:5
+global const @extern_flag : i32 !5:18        // declared here, defined elsewhere
+```
+
+These are facts about the declaration, not conclusions. Whether the value is
+*fixed for the whole program* is decided by `qed_ir::global_constants`: a `const`
+with an initializer always is, and an internal-linkage global is when nothing in
+its own module writes it or lets its address escape. A plain external global
+never is, because another translation unit may write it. The frontend writes only
+an initializer it can evaluate to an integer; anything else is left out, never
+approximated, because a reader treats a present initializer as fact.
+
 ### The IR sits above machine level
 
 Field names, types, lvalues, method calls, and scopes all survive. That is not

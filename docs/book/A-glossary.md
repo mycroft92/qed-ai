@@ -31,6 +31,10 @@ search was limited, so silence proves nothing. Ch. 1, 10.
 **Budget.** A count (never a time) that limits a search: paths per node, loop
 unrolling. Ch. 10.
 
+**Counted loop.** A loop whose guard compares a local with a constant and whose body
+steps it by a constant. Its exit value follows by arithmetic, so the heap checker can
+leave it by summary instead of cutting it. Ch. 10.
+
 **Cache.** The on-disk copy of summaries and hashes that lets a later run skip
 unchanged work. Ch. 12.
 
@@ -69,6 +73,10 @@ function touches, leaving the rest alone. Ch. 10.
 
 **Hash (semantic / full).** Two fingerprints of a procedure; one ignores source
 locations. Ch. 12.
+
+**Global constant.** A global whose value is fixed for the whole program: `const`
+with an integer initializer, or `static` and never written in its module. Read as
+its initializer. Ch. 4, 10.
 
 **Heuristic.** A soundness label: a pattern that is usually right. Ch. 1, 11.
 

@@ -229,8 +229,25 @@ private:
                    << "`: unsupported type\n";
       return;
     }
-    Out << "\nglobal @" << FunctionLowering::globalName(VD) << " : " << Ty
-        << locOf(VD->getLocation()) << "\n";
+    // What the source says the object starts as, and whether it may change.
+    // The *definition* carries the initializer: an `extern const int x;` in a
+    // header is the first declaration seen, and says nothing of the value.
+    // Only an integer constant is written; anything else is left out rather
+    // than approximated, because the reader treats a present initializer as
+    // fact.
+    std::string Qualifier = VD->isExternallyVisible() ? "" : "static ";
+    if (VD->getType().isConstQualified())
+      Qualifier += "const ";
+    std::string Init;
+    if (const VarDecl *Def = VD->getDefinition())
+      if (const Expr *E = Def->getInit())
+        if (!E->isValueDependent() && Def->getType()->isIntegralOrEnumerationType()) {
+          Expr::EvalResult Result;
+          if (E->EvaluateAsInt(Result, VD->getASTContext()))
+            Init = " = " + std::to_string(Result.Val.getInt().getExtValue());
+        }
+    Out << "\nglobal " << Qualifier << "@" << FunctionLowering::globalName(VD)
+        << " : " << Ty << Init << locOf(VD->getLocation()) << "\n";
   }
 
   /// Declare the `static` locals of the procedure just lowered.

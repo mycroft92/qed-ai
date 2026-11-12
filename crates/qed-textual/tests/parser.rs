@@ -183,3 +183,89 @@ fn the_source_language_directive_is_read() {
         Some("a/b.c")
     );
 }
+
+// ----------------------------------------------------------- global constants
+
+fn constants(sources: &[&str]) -> Vec<(String, i128)> {
+    let modules: Vec<_> = sources
+        .iter()
+        .map(|s| qed_textual::parse_module(s).unwrap_or_else(|e| panic!("{e}\n{s}")))
+        .collect();
+    let mut out: Vec<_> = qed_ir::global_constants(&modules)
+        .into_iter()
+        .map(|(pvar, value)| (pvar.name.as_str().to_string(), value))
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_const_global_with_an_initializer_is_a_constant() {
+    let found = constants(&["global const @a : i32 = 5\nglobal @b : i32 = 6\nglobal const @c : i32"]);
+    assert_eq!(found, [("a".to_string(), 5)]);
+}
+
+#[test]
+fn an_extern_const_takes_its_value_from_the_module_that_defines_it() {
+    let header = "global const @flag : i32";
+    let definition = "global const @flag : i32 = 1";
+    assert_eq!(constants(&[header, definition]), [("flag".to_string(), 1)]);
+}
+
+#[test]
+fn a_static_nothing_writes_is_a_constant() {
+    let source = "\
+global static @on : i32 = 1
+define f() : i32 {
+  #entry [start]:
+    %n0 = load @on : i32
+    ret %n0
+}";
+    assert_eq!(constants(&[source]), [("on".to_string(), 1)]);
+}
+
+#[test]
+fn a_static_that_is_stored_to_is_not() {
+    let source = "\
+global static @on : i32 = 1
+define f() : void {
+  #entry [start]:
+    store @on <- 0 : i32
+    ret
+}";
+    assert!(constants(&[source]).is_empty());
+}
+
+#[test]
+fn a_static_whose_address_is_passed_on_is_not() {
+    let source = "\
+global static @on : i32 = 1
+define f() : void {
+  #entry [start]:
+    call set(@on : *i32) : void
+    ret
+}";
+    assert!(constants(&[source]).is_empty());
+}
+
+#[test]
+fn a_non_static_global_is_not_a_constant_however_it_is_used() {
+    // Another translation unit may write it.
+    let source = "\
+global @on : i32 = 1
+define f() : i32 {
+  #entry [start]:
+    %n0 = load @on : i32
+    ret %n0
+}";
+    assert!(constants(&[source]).is_empty());
+}
+
+#[test]
+fn two_units_with_their_own_static_of_one_name_leave_it_out() {
+    let a = "global static const @limit : i32 = 1";
+    let b = "global static const @limit : i32 = 2";
+    assert!(constants(&[a, b]).is_empty());
+    // Even when the values agree, they are two objects.
+    assert!(constants(&[a, a]).is_empty());
+}

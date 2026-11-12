@@ -148,27 +148,31 @@ its summary updated to say so.
 expect (`null_deref.c`: three null dereferences, two near-misses that must stay
 silent). They are for *looking at*, not for `cargo test`.
 
-## What is coming: the Juliet suite
+## Recall against an answer key: the Juliet suite
 
 The tests so far check that the tool is quiet on real code and finds what its
-authors thought of. A third kind is missing: a large collection of bugs that
-somebody **else** planted, with the answer key.
-
-The NIST **Juliet** suite for C/C++ is that. It has tens of thousands of small
-programs, each with a `bad` function (contains the bug) and `good` variants (do
-not), grouped by bug class (CWE number) and by many control-flow patterns. That
-gives two numbers that the real corpora cannot:
+authors thought of. A third kind is a large collection of bugs that somebody
+**else** planted, with the answer key. The NIST **Juliet** suite for C/C++ is
+that: small programs, each with a `bad` function (contains the bug) and `good`
+variants (do not), grouped by bug class (CWE number) and by many control-flow
+patterns. It gives two numbers the real corpora cannot:
 
 - **Recall:** how many `bad` functions were flagged.
-- **False-positive rate:** how many `good` functions were flagged.
+- **False positives:** how many `good` functions were flagged.
 
-The plan: start with the heap-related classes (use after free, double free, null
-dereference, memory leak, uninitialized variable, return of a stack address), in C
-only. Fetch a pinned copy with a checksum rather than committing it. Score by
-function name. Check the resulting per-class table in as a ratchet, like the
-other baselines. The misses become the worklist for checkers and models.
+`benchmarks/juliet/run.sh` fetches a pinned, checksummed copy (never committed),
+lowers the heap-related classes in C, scores by function name, and diffs the
+per-class table against a checked-in baseline, as a ratchet. The misses are the
+worklist for checkers and models, and `benchmarks/juliet/README.md` keeps it with
+evidence.
 
-It will not replace reading findings on real code. Juliet's patterns are
+It has already paid for itself: it found a wide-string literal that aborted whole
+translation units, `exit` not ending a path, and a `NULL` anywhere in a procedure
+turning every integer `0` into a pointer. It also showed that fixing a bug can
+cost recall, when the old number depended on counters being unknowable, which is
+why loops are now summarized (chapter 10).
+
+It does not replace reading findings on real code. Juliet's patterns are
 formulaic, and a tool can be tuned to it. It is a measuring stick for recall; real
 code stays the measure of precision.
 

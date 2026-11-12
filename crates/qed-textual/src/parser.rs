@@ -271,17 +271,29 @@ impl Parser {
 
     fn global_decl(&mut self) -> Result<Global> {
         self.expect_word()?; // `global`
+        let internal = self.eat_word("static");
+        let readonly = self.eat_word("const");
         let Tok::At(name) = self.bump() else {
             self.at -= 1;
             return self.error("a global's name must be written `@name`");
         };
         self.expect(Tok::Colon)?;
         let ty = self.ty()?;
+        let init = if self.eat(&Tok::Assign) {
+            let negative = self.eat(&Tok::Minus);
+            let value = self.expect_int()?;
+            Some(if negative { -value } else { value })
+        } else {
+            None
+        };
         let loc = self.optional_loc()?;
         Ok(Global {
             pvar: Pvar::global(name),
             ty,
             loc,
+            init,
+            readonly,
+            internal,
         })
     }
 

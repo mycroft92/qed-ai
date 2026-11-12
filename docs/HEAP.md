@@ -823,3 +823,23 @@ that cannot happen; nothing here has been seen to cause one, but nothing rules i
 out. Loops with a `break` or `return` inside, symbolic bounds and pointer-valued
 bodies are still cut. The recognition lives in `qed-absint`, not the heap domain,
 so a fixpoint domain can widen to the exit value instead of to infinity.
+
+**27. A global that never changes is its initializer.** Item 2 of the Juliet
+worklist. `static const int STATIC_CONST_FALSE = 0;` and Juliet's `static int
+staticTrue = 1;` ("not defined as const, but never assigned any other value")
+made `if (X)` fork, and the dead arm's defect was reported. The IR now carries a
+global's integer initializer, `const`, and internal linkage (`docs/IR.md`), and
+`qed_ir::global_constants` decides which are fixed across the program: `const` with
+an initializer; or internal and neither written nor address-escaped in its own
+module. The CLI hands the result to the checkers through `SummaryStore`, and
+`HeapAnalysis::with_constants` makes the first read of such a global the literal.
+The edge is put in the state without being demanded in the precondition, since the
+caller supplied nothing. An unmodelled call no longer forgets it: that was why the
+first attempt moved nothing, and `printLine`-style calls are everywhere.
+
+Juliet: good-function findings 194 -> 166, recall unchanged. The pinned corpora's
+findings are unchanged. **Open:** the scalar `uninitialized` checker does not read
+the constants (CWE457's 57 false positives); an external non-const global such as
+`globalTrue` is never assumed constant, correctly, and stays a false-positive
+source until a whole-artifact "never written" analysis exists; two modules with a
+`static` of one name drop it from the table, by design.

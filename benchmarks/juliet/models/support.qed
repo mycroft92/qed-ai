@@ -11,6 +11,11 @@
 //     printLine reads the string it is given.
 .language = c
 
+// io.c defines these; every test case declares them `extern const`.
+global const @GLOBAL_CONST_TRUE : i32 = 1
+global const @GLOBAL_CONST_FALSE : i32 = 0
+global const @GLOBAL_CONST_FIVE : i32 = 5
+
 define globalReturnsTrue() : i32 !0:0 {
   #entry [start]:
     ret 1

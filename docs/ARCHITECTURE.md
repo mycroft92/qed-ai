@@ -20,6 +20,9 @@ themselves see [`CLAUDE.md`](../CLAUDE.md); for the lattice theory see
         ▼
   qed_ir::Module              ── Tenv, globals, Procdesc per procedure
         │
+        ├─ qed_ir::global_constants ── which globals never change; handed to
+        │                              the checkers through SummaryStore
+        │
         ├─ qed_ir::validate    ── well-formedness; a frontend's self-check
         │
         │  qed_driver::CallGraph      ── who calls whom

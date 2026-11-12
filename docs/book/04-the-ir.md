@@ -26,10 +26,16 @@ null" helps a person. One that says "offset 8 of region 3" does not.
 Module                       one per .qed file (one per translation unit)
  ├─ language, source file
  ├─ Tenv                     struct and class declarations
- ├─ globals                  module-level variables
+ ├─ globals                  module-level variables, with initializer, const, static
  ├─ declarations             procedures with no body here
  └─ Procdesc  ×N             one flowchart per procedure with a body
 ```
+
+A **global** records what the source says about it: its type, its integer
+initializer if it has one, whether it is `const`, and whether it is `static`.
+That is enough for a later phase to tell `static const int OFF = 0;` (always zero)
+from `int counter = 0;` (zero to start with, and anything after), which decides
+whether `if (OFF)` is a real branch.
 
 A **Procdesc** (procedure description) is a graph of **nodes**. Each node is a
 straight run of instructions with no branching inside. Nodes are joined by

@@ -193,7 +193,8 @@ impl Checker for Heap {
         let _entered = span.enter();
 
         let started = std::time::Instant::now();
-        let analysis = HeapAnalysis::<Intervals, _>::with_callees(FromStore(summaries));
+        let analysis = HeapAnalysis::<Intervals, _>::with_callees(FromStore(summaries))
+            .with_constants(summaries.global_constants().as_ref().clone());
         let exploration = explore(proc, &analysis, BUDGETS);
         debug!(
             elapsed_ms = started.elapsed().as_millis() as u64,

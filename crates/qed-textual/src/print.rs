@@ -48,7 +48,16 @@ impl Printer<'_> {
 
         for global in &module.globals {
             self.push("\n");
-            let _ = write!(self.out, "global {} : {}", global.pvar, global.ty);
+            let internal = if global.internal { "static " } else { "" };
+            let readonly = if global.readonly { "const " } else { "" };
+            let _ = write!(
+                self.out,
+                "global {internal}{readonly}{} : {}",
+                global.pvar, global.ty
+            );
+            if let Some(init) = global.init {
+                let _ = write!(self.out, " = {init}");
+            }
             self.loc(global.loc);
             self.push("\n");
         }

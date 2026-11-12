@@ -366,6 +366,9 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
     // carrying the summary across would claim knowledge the link does not
     // support.
     let summaries = SummaryStore::new();
+    summaries.set_global_constants(qed_ir::global_constants(
+        borrowed.iter().copied().chain(borrowed_models.iter().copied()),
+    ));
     let run_checkers = |ctx: &qed_driver::AnalysisCtx<'_>, log: &mut qed_report::IssueLog| {
         for checker in &checkers {
             (checker.run)(ctx.proc, ctx.summaries, log);

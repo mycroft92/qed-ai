@@ -37,7 +37,7 @@ pub use exp::{BinOp, CaptureMode, Captured, Const, Exp, FloatBits, UnOp};
 pub use instr::{CallFlags, Instr, Metadata, PruneKind};
 pub use intern::Symbol;
 pub use loc::Loc;
-pub use module::{Global, Module};
+pub use module::{Global, Module, global_constants};
 pub use name::{Annotation, Fieldname, Ident, Language, Procname, Pvar, PvarKind, TypeName};
 pub use tenv::{FieldDecl, StructDecl, Tenv};
 pub use typ::{FloatTy, IntTy, Ty, TyKind};

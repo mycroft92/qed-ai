@@ -192,6 +192,10 @@ exists.
 Models are also **tested like checkers**: a `.qed` test per model, pinning its
 behaviour, so a model change that breaks a caller fails loudly.
 
+A model module may also declare globals. `global const @GLOBAL_CONST_TRUE : i32 = 1`
+in a model stands in for the definition in a file that cannot be lowered, and the
+constant reaches every unit of the artifact (`benchmarks/juliet/models/support.qed`).
+
 Findings *inside* a model are suppressed. Nobody wants a dead-store report in a
 stub.
 

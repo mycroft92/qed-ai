@@ -5,10 +5,10 @@ class     cases  lowered detected   missed false-pos
 CWE416      138      138      118       20        0
 CWE415      228      222      198       30        0
 CWE476      270      264      222       48        0
-CWE401      868      848      501      367      126
-CWE775      114       74       33       81       10
+CWE401      868      848      501      367      101
+CWE775      114       74       33       81        8
 CWE562        2        2        1        1        0
-CWE457      560      560      180      380       58
+CWE457      560      560      180      380       57
 CWE590      612      594        0      612        0
 
-overall: 1253 of 2792 cases detected (44.9%), 194 with a finding in a good function
+overall: 1253 of 2792 cases detected (44.9%), 166 with a finding in a good function

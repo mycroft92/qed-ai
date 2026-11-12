@@ -73,11 +73,36 @@ Two budgets keep this finite, and both are counts, never seconds:
 | `unroll` | 3 | one path may visit one node at most 3 times (this bounds loops) |
 | `paths` | 100 | at most 100 states are admitted at one node (the `High` effort) |
 
-Whatever exceeds a budget is **dropped** and the drop is recorded. One more thing
+Whatever exceeds a budget is **dropped** and the drop is recorded. There is one
+exception, for loops that can be summarized (next section). One more thing
 is dropped without cost: a state that is no more informative than one already
 explored at the same node (it is *subsumed*, by `leq`). That costs no budget and
 loses nothing. The `leq` check is incomplete, so occasionally two equal states are
 both explored; that costs time, never correctness.
+
+### Counted loops are left by summary
+
+A loop like `for (i = 0; i < 100; i++) data[i] = 5;` runs 100 times and `unroll`
+is 3, so cutting it would mean nothing after it is ever reached. When the guard
+compares a local with a constant and the body steps it by a constant
+(`qed-absint/src/loops.rs` recognizes this, nested loops included), a path that
+arrives at the head past the limit does not stop. The counter jumps to the value
+where the guard fails, and everything the body wrote is **forgotten** but marked
+as written, so the array is not reported as uninitialized. The code after the loop
+then runs.
+
+That is an over-approximation, and the tool says so: the finding carries a
+**WidenedLoop** note. It refuses when it cannot name what the body writes: a call
+in the body, a pointer the loop moves, a counter that is not a known constant, or
+a forgotten variable that holds a pointer (forgetting the only reference to an
+allocation would invent a leak). Those loops are cut, as before.
+
+### Constant globals
+
+`if (STATIC_CONST_FALSE)` must not fork. A global that is `const`, or `static` and
+never written in its module (see chapter 4), is read as its initializer, and an
+unknown call does not unsettle it. The branch guarded by it is refuted instead of
+explored.
 
 Order is fixed: nodes in successor order, states first-in-first-out. The same input
 gives the same findings on any machine.
@@ -172,6 +197,8 @@ Every heap finding carries:
 - **SearchTruncated** (if the budget was hit in this procedure): the search was
   cut off here. The finding is still real, but others past that point may be
   missing.
+- **WidenedLoop** (if the path left a counted loop by summary): the loop was
+  abstracted, so this path is not one real execution of it.
 - **ModelUsed** for every modelled function the procedure calls.
 
 ## The lesson from the real corpora

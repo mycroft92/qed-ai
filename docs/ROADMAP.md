@@ -278,6 +278,17 @@ analysis — and cheap enough for `leq`, `join` and `widen` to run per node per
 iteration (rule 4). Nothing in wave 1 needs it. The loop-shape recognition in
 `qed-absint::loops` is built to be reused by it.
 
+**Staged checkers: one passing its findings to another.** Not supported today, and
+the gap is specific. Checkers run in registry order over one shared `IssueLog`, and
+the only designed channel between them is the typed per-procedure summary. Missing:
+a declared dependency (`REFINES`), so the driver orders stages and refuses to run a
+refiner without its input; a typed *candidate* a later stage can confirm, refute or
+enrich, with only the last stage emitting an `Issue`; the provenance of each
+stage's verdict on the finding; and cache invalidation of the downstream stage when
+an upstream one changes. It is the same mechanism as "sound first, confirm second"
+above, and it changes the `Checker` trait, so it is decided before a second checker
+needs it, not after.
+
 ### Wave 2 — preconditions (**P**) — **mostly absorbed into wave 1**
 
 | Checker | Infer origin | State |

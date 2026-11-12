@@ -39,6 +39,7 @@ The largest crate. Its files, in the order you would read them:
 | `fixpoint.rs` | the iteration engine: widening, narrowing, invariant map |
 | `replay.rs` | instruction-by-instruction states from a node's state |
 | `explore.rs` | the bounded exploration engine |
+| `loops.rs` | recognizes counted loops: counter, bound, step, and what the body writes |
 | `domains/constants.rs`, `intervals.rs`, `interval_set.rs`, `scalar.rs` | the number domains |
 | `domains/heap/` | the heap: `graph`, `attrs`, `fault`, `summary`, and `mod.rs` for the transfer function |
 
@@ -123,6 +124,6 @@ From `CLAUDE.md`. Each exists because breaking it has a known cost.
 | Output | text, JSON, SARIF; findings database; `--explain`, `--diagnostic`, `--trace` |
 | Build capture | not built; the spec is hand-written for now |
 | Web UI, certification | planned; deliberately deferred ([`PRODUCT.md`](../PRODUCT.md)) |
-| Test of recall against an answer key | planned (Juliet; chapter 13) |
+| Test of recall against an answer key | built (`benchmarks/juliet/`; chapter 13) |
 
 The [roadmap](../ROADMAP.md) is the authority on what is next.

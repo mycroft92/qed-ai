@@ -61,6 +61,11 @@ pub struct SummaryStore {
     /// than comparing the summaries themselves, which would need every payload
     /// to be `PartialEq` through the erasure.
     generation: AtomicU64,
+    /// The globals that never change, for the artifact this store serves. Not a
+    /// summary: nothing computes it, the build says it. It lives here because
+    /// the store is the one thing every checker is handed, and it is as
+    /// per-artifact as the summaries are.
+    constants: RwLock<Arc<HashMap<qed_ir::Pvar, i128>>>,
 }
 
 impl Default for SummaryStore {
@@ -74,7 +79,23 @@ impl SummaryStore {
         SummaryStore {
             shards: (0..SHARDS).map(|_| RwLock::new(HashMap::new())).collect(),
             generation: AtomicU64::new(0),
+            constants: RwLock::new(Arc::default()),
         }
+    }
+
+    /// Record which globals are constants ([`qed_ir::global_constants`]).
+    pub fn set_global_constants(&self, constants: HashMap<qed_ir::Pvar, i128>) {
+        if let Ok(mut slot) = self.constants.write() {
+            *slot = Arc::new(constants);
+        }
+    }
+
+    /// The globals that never change, and their values. Empty until set.
+    pub fn global_constants(&self) -> Arc<HashMap<qed_ir::Pvar, i128>> {
+        self.constants
+            .read()
+            .map(|slot| Arc::clone(&slot))
+            .unwrap_or_default()
     }
 
     /// Store `summary` for `proc`, replacing any previous one.

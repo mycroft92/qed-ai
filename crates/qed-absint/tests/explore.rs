@@ -327,6 +327,38 @@ fn a_variable_the_loop_fills_is_initialized_after_it() {
     );
 }
 
+/// `if (FLAG) return 1; return 0;` where `FLAG` is a global.
+const BRANCH_ON_GLOBAL: &str = "\
+define f() : i32 {
+  #entry [start]:
+    %n0 = load @FLAG : i32
+    jmp #then, #else
+  #then [prune]:
+    prune [if] %n0
+    ret 1
+  #else [prune]:
+    prune [if] not %n0
+    ret 0
+}
+";
+
+#[test]
+fn a_global_nothing_is_known_about_forks_on_a_test_of_it() {
+    let exploration = run(BRANCH_ON_GLOBAL, Budgets::default());
+    assert_eq!(returned(&exploration), [Some(0), Some(1)]);
+}
+
+#[test]
+fn a_constant_global_decides_the_branch_it_guards() {
+    use qed_ir::{Pvar, PvarKind};
+    // `static const int FLAG = 0;` — the dead arm is refuted, not explored, so
+    // whatever it would have reported never is.
+    let constants = [(Pvar::new("FLAG", PvarKind::Global), 0)].into_iter().collect();
+    let analysis = HeapAnalysis::<V>::new().with_constants(constants);
+    let exploration = explore(&procedure(BRANCH_ON_GLOBAL), &analysis, Budgets::default());
+    assert_eq!(returned(&exploration), [Some(0)]);
+}
+
 #[test]
 fn a_use_after_free_after_a_fill_loop_is_still_found() {
     use qed_absint::domains::heap::FaultKind;
@@ -429,4 +461,36 @@ fn exploration_is_deterministic() {
             .collect::<Vec<_>>()
     };
     assert_eq!(shape(&a), shape(&b));
+}
+
+#[test]
+fn a_call_that_is_not_understood_does_not_unsettle_a_constant_global() {
+    use qed_ir::{Pvar, PvarKind};
+    // `if (FLAG) ...; mystery(); if (FLAG) ...` — what the first test decided,
+    // the second must agree with, whatever `mystery` is.
+    let source = "\
+define f() : i32 {
+  #entry [start]:
+    %n0 = load @FLAG : i32
+    jmp #then, #else
+  #then [prune]:
+    prune [if] %n0
+    ret 1
+  #else [prune]:
+    prune [if] not %n0
+    call mystery() : void
+    %n1 = load @FLAG : i32
+    jmp #again, #done
+  #again [prune]:
+    prune [if] %n1
+    ret 2
+  #done [prune]:
+    prune [if] not %n1
+    ret 3
+}
+";
+    let constants = [(Pvar::new("FLAG", PvarKind::Global), 0)].into_iter().collect();
+    let analysis = HeapAnalysis::<V>::new().with_constants(constants);
+    let exploration = explore(&procedure(source), &analysis, Budgets::default());
+    assert_eq!(returned(&exploration), [Some(3)]);
 }

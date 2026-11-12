@@ -939,6 +939,9 @@ pub struct HeapAnalysis<V, C = NoCallees> {
     pointer_literals: RefCell<HashMap<i128, AbsVal>>,
     /// What each callee did to memory, when it is known.
     callees: C,
+    /// Globals whose value never changes, and what it is. Reading one is
+    /// reading that literal, not an unknown the caller supplied.
+    constants: HashMap<Pvar, i128>,
     marker: PhantomData<fn() -> V>,
 }
 
@@ -962,8 +965,19 @@ impl<V: Portable, C: Callees> HeapAnalysis<V, C> {
             literals: RefCell::new(HashMap::new()),
             pointer_literals: RefCell::new(HashMap::new()),
             callees,
+            constants: HashMap::new(),
             marker: PhantomData,
         }
+    }
+
+    /// The same analysis, knowing which globals are constants
+    /// ([`qed_ir::global_constants`]).
+    ///
+    /// Without this `if (STATIC_CONST_FALSE)` forks, and the dead arm's defect
+    /// is reported. With it the read is the literal and the guard refutes.
+    pub fn with_constants(mut self, constants: HashMap<Pvar, i128>) -> Self {
+        self.constants = constants;
+        self
     }
 
     /// A value distinct from every other this analysis has produced.
@@ -1308,6 +1322,15 @@ impl<V: Portable, C: Callees> HeapAnalysis<V, C> {
                     }
                     _ => state,
                 };
+                // A constant global holds its value from the start. The edge is
+                // put in the state only: it is not something the caller had to
+                // supply, so it is not demanded in the precondition.
+                if let Place::Var(pvar) = place
+                    && let Some(&constant) = self.constants.get(&pvar)
+                {
+                    let (state, literal) = self.literal(state, constant);
+                    return (state.set_edge(value, Access::Deref, literal), value);
+                }
                 (state, value)
             }
         }
@@ -1684,7 +1707,14 @@ impl<V: Portable, C: Callees> HeapAnalysis<V, C> {
         let globals: Vec<AbsVal> = state
             .stack_bindings()
             .filter_map(|(place, value)| match place {
-                Place::Var(pvar) if pvar.kind == PvarKind::Global => Some(*value),
+                // A constant is not one of the things a callee may have
+                // overwritten, and forgetting it would turn the next read of
+                // it back into an unknown.
+                Place::Var(pvar)
+                    if pvar.kind == PvarKind::Global && !self.constants.contains_key(pvar) =>
+                {
+                    Some(*value)
+                }
                 _ => None,
             })
             .collect();

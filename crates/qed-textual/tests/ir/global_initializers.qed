@@ -1,0 +1,11 @@
+.language = c
+
+global @plain : i32 !1:5
+
+global @counter : i32 = 0 !2:5
+
+global const @limit : i32 = 100 !3:18
+
+global const @offset : i32 = -4 !4:18
+
+global const @extern_one : i32 !5:18

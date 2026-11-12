@@ -3,7 +3,7 @@
 
 global @tag : *i8 !13:20
 
-global @counter : i32 !17:5
+global @counter : i32 = 0 !17:5
 
 global @retries : i32 !22:5
 

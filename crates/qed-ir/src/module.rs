@@ -12,6 +12,19 @@ pub struct Global {
     pub pvar: Pvar,
     pub ty: Ty,
     pub loc: Loc,
+    /// What the source initializes it to, when that is an integer constant:
+    /// `int x = 5;`, `static const int off = 0;`, an enumerator, a character.
+    /// `None` for no initializer, one that is not a constant, and one that is
+    /// not an integer. A fact about the declaration, not about the variable's
+    /// value later: unless `readonly`, anything may have been stored since.
+    pub init: Option<i128>,
+    /// Declared `const`. Writing a `const` object is undefined, so a readonly
+    /// global with an `init` has that value everywhere in the program.
+    pub readonly: bool,
+    /// Internal linkage: `static` at file scope, or a `static` local. No other
+    /// translation unit can name it, so everything that writes it is in this
+    /// module.
+    pub internal: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -51,4 +64,101 @@ impl Default for Module {
     fn default() -> Module {
         Module::new(Language::default())
     }
+}
+
+/// The globals whose value is fixed for the whole program, with that value.
+///
+/// Two kinds qualify:
+///
+/// - `const` with an integer initializer. Writing a `const` object is
+///   undefined, so nothing needs checking. Across `modules`, because
+///   `extern const int x;` in one unit and `const int x = 1;` in another are
+///   one object.
+/// - **Internal linkage, an integer initializer, and no write in its own
+///   module** — Juliet's `static int staticTrue = 1;`, "not defined as const,
+///   but never assigned any other value". Nothing outside the module can reach
+///   it, so the module is the whole evidence. A store counts, and so does any
+///   use of its address other than a plain load: a call that receives `&x` can
+///   write it.
+///
+/// A name given two different values, or declared in more than one module where
+/// either is internal, is left out. Two units can each have a `static int
+/// limit`, and one entry cannot be both.
+pub fn global_constants<'a>(
+    modules: impl IntoIterator<Item = &'a Module>,
+) -> std::collections::HashMap<Pvar, i128> {
+    use std::collections::HashMap;
+    let modules: Vec<&Module> = modules.into_iter().collect();
+    let mut found: HashMap<Pvar, Option<i128>> = HashMap::new();
+    let mut declared: HashMap<Pvar, usize> = HashMap::new();
+    for module in &modules {
+        let written = written_globals(module);
+        for global in &module.globals {
+            *declared.entry(global.pvar).or_insert(0) += 1;
+            let Some(value) = global.init else { continue };
+            let fixed = global.readonly || (global.internal && !written.contains(&global.pvar));
+            if !fixed {
+                // An initialized global that can change: the name is not a
+                // constant anywhere, whatever another module says of its own.
+                found.insert(global.pvar, None);
+                continue;
+            }
+            found
+                .entry(global.pvar)
+                .and_modify(|seen| {
+                    if *seen != Some(value) {
+                        *seen = None;
+                    }
+                })
+                .or_insert(Some(value));
+        }
+    }
+    let shared_internal = |pvar: &Pvar| {
+        declared.get(pvar).copied().unwrap_or(0) > 1
+            && modules
+                .iter()
+                .any(|m| m.globals.iter().any(|g| g.pvar == *pvar && g.internal))
+    };
+    found
+        .into_iter()
+        .filter(|(pvar, _)| !shared_internal(pvar))
+        .filter_map(|(pvar, value)| Some((pvar, value?)))
+        .collect()
+}
+
+/// The globals a module's procedures may write: stored to, or with their
+/// address used for anything but a plain load.
+fn written_globals(module: &Module) -> std::collections::HashSet<Pvar> {
+    use crate::{Exp, Instr, PvarKind};
+    let mut uses: std::collections::HashMap<Pvar, (usize, usize)> = std::collections::HashMap::new();
+    for proc in &module.procedures {
+        for node in proc.nodes() {
+            for instr in &node.instrs {
+                if let Instr::Load { exp: Exp::Lvar(pvar), .. } = instr
+                    && pvar.kind == PvarKind::Global
+                {
+                    uses.entry(*pvar).or_default().1 += 1;
+                }
+                instr.visit_subexps(&mut |exp| {
+                    if let Exp::Lvar(pvar) = exp
+                        && pvar.kind == PvarKind::Global
+                    {
+                        uses.entry(*pvar).or_default().0 += 1;
+                    }
+                });
+            }
+            node.terminator.visit_subexps(&mut |exp| {
+                if let Exp::Lvar(pvar) = exp
+                    && pvar.kind == PvarKind::Global
+                {
+                    uses.entry(*pvar).or_default().0 += 1;
+                }
+            });
+        }
+    }
+    // Every mention beyond the plain loads is a write or an escape.
+    uses.into_iter()
+        .filter(|(_, (mentions, loads))| mentions > loads)
+        .map(|(pvar, _)| pvar)
+        .collect()
 }
