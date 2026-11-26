@@ -539,6 +539,16 @@ impl Spec {
             ..Region::default()
         };
 
+        let is_index: HashSet<u32> = pre
+            .edges
+            .iter()
+            .chain(&post.edges)
+            .filter_map(|edge| match edge.label {
+                Label::Index(id) => Some(id),
+                _ => None,
+            })
+            .collect();
+
         for (value, id) in numbering.in_order() {
             if frame.contains(&value) {
                 continue;
@@ -571,6 +581,13 @@ impl Spec {
                 if state.is_abducible(value) {
                     pre.ranges.push(range);
                 } else {
+                    // An index the procedure made (`a[2]`) still names an
+                    // element of storage the *caller* owns, and the caller can
+                    // only find that element if it knows which index this is.
+                    // So a literal that labels an edge is stated on both sides.
+                    if is_index.contains(&id) {
+                        pre.ranges.push(range.clone());
+                    }
                     post.ranges.push(range);
                 }
             }
@@ -697,6 +714,24 @@ impl<V: Portable, C: Callees> HeapAnalysis<V, C> {
             }
         }
 
+        // An `Index` edge names its element by a value, and the spec says which
+        // value in `pre.ranges`. The edge is looked up below by that value, and a
+        // constant index only finds the caller's `a[2]` if it already *is* 2 —
+        // so give each index its range before any edge is followed, rather than
+        // in step 2, by which time the lookup has missed and made a new cell.
+        for edge in spec.pre.edges.iter().chain(&spec.post.edges) {
+            if let Label::Index(id) = edge.label
+                && let Some(range) = spec.pre.ranges.iter().find(|r| r.value == id)
+            {
+                let value = self.value_for(&mut sigma, id);
+                let met = state.constraint(value).meet(&V::from_ranges(&range.ranges));
+                if met.is_bottom() {
+                    return Applied::Inapplicable;
+                }
+                state = state.constrain(value, met);
+            }
+        }
+
         for edge in &spec.pre.edges {
             if frame.contains(&edge.from) {
                 continue;
@@ -748,6 +783,13 @@ impl<V: Portable, C: Callees> HeapAnalysis<V, C> {
         for edge in &spec.post.edges {
             let from = self.value_for(&mut sigma, edge.from);
             let label = self.label_for(&mut sigma, &edge.label);
+            // `a[2]` written here is the caller's `a[2]`, not a second edge.
+            let label = match (label, state.edges(from)) {
+                (Access::Index(index), Some(edges)) => {
+                    super::graph::resolve_index(edges, index, |x, y| state.same_constant(x, y))
+                }
+                (other, _) => other,
+            };
             let to = self.value_for(&mut sigma, edge.to);
             state = state.set_edge(from, label, to);
         }

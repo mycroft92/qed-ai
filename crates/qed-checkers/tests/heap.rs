@@ -812,3 +812,54 @@ define f() : i32 !1:1 {
         issue.approximations
     );
 }
+
+/// A callee that frees `arr[2]` releases the caller's `arr[2]`.
+const FREE_ELEMENT: &str = r#"
+.language = c
+define release(&arr : **i32) : void !1:1 {
+  #entry [start]:
+    %a0 = load &arr : **i32 !2:8
+    %a1 = load %a0[2] : *i32 !2:8
+    call __qed_free(%a1 : *i32) : void !2:3
+    ret
+}
+define f() : i32 !5:1 {
+  local &p : *i32;
+  local &arr : [5]*i32;
+  #entry [start]:
+    var_begin &p : *i32 !6:3
+    var_begin &arr : [5]*i32 !6:4
+    %n0 = call __qed_alloc() : *i32 !7:7
+    store &p <- %n0 : *i32 !7:5
+    %n1 = load &p : *i32 !8:7
+    jmp #ok, #fail
+  #ok [prune]:
+    prune [if] %n1 !8:7
+    %n2 = load &p : *i32 !9:11
+    store &arr[2] <- %n2 : *i32 !9:3
+    call release(&arr : **i32) : void !10:3
+    __AFTER__
+    ret 0
+  #fail [prune]:
+    prune [if] not %n1 !8:7
+    ret 0
+}
+"#;
+
+#[test]
+fn a_callee_that_frees_an_array_element_releases_the_callers_element() {
+    // Juliet's flow variant 66: the pointer is stored in `dataArray[2]` and
+    // the sink frees `dataArray[2]`. The summary's `[2]` and the caller's `[2]`
+    // are two different values both pinned to 2, and the callee's index is a
+    // literal the callee made, so the precondition used to carry no range for it
+    // and the lookup missed the caller's element.
+    assert!(found(&FREE_ELEMENT.replace("__AFTER__", "")).is_empty());
+
+    // And the free is the caller's free, not a no-op: using it afterwards is a
+    // use-after-free.
+    let used = FREE_ELEMENT.replace(
+        "__AFTER__",
+        "%n3 = load &p : *i32 !11:11\n    %n4 = load %n3 : i32 !11:10",
+    );
+    assert_eq!(found(&used), [at("use-after-free", "f", 11)]);
+}

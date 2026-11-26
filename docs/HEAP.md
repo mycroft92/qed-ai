@@ -853,3 +853,11 @@ declaration is a fixed, initialized one agreeing on the value, and dropped when 
 is not (written, a different value, an `extern` of the same name). Juliet
 good-function findings 166 -> 83 (CWE401 101 -> 51, CWE457 57 -> 28, CWE775 8 -> 4),
 recall unchanged, corpora unchanged.
+
+**28. A summary finds the caller's array element.** A sink that frees `arr[2]`
+released nothing in its caller, because the summary's index was a literal the
+callee made and so carried no precondition range, and applying the spec looked the
+edge up before the index had a value (`qed-absint/bug_summaries/007`). Fixed in the
+summarizer (an index that labels an edge is stated on both sides) and the applier
+(ranges before edges; postcondition indices resolve against the caller's). Juliet
+flow variant 66: recall 1253 -> 1265, good-function findings 83 -> 69.
