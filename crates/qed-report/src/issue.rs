@@ -217,6 +217,32 @@ impl fmt::Display for Approximation {
     }
 }
 
+/// What a stage concluded about a finding it was handed.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Verdict {
+    /// The stage that first raised it.
+    Proposed,
+    /// A later stage found a real path, or a proof, that the defect is there.
+    Confirmed,
+    /// A later stage kept the finding and added to it: a trace, a witness, a
+    /// better location.
+    Enriched,
+    /// A later stage tried and could not decide. The finding is kept, and says so.
+    Unconfirmed,
+}
+
+/// One stage's say on a finding. A finding that passed through several
+/// checkers carries them in order, which is how a reader (and a test) can tell
+/// *who* stands behind it — rule 8 applied to the pipeline instead of the
+/// program.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+pub struct Stage {
+    pub checker: &'static str,
+    pub verdict: Verdict,
+    pub note: String,
+}
+
 /// A finding.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
 pub struct Issue {
@@ -245,6 +271,11 @@ pub struct Issue {
     /// answer rests on nothing it knowingly gave up.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub approximations: Vec<Approximation>,
+    /// Which checkers handled this finding, in order. Empty for a finding that
+    /// one checker raised and nothing refined, which is nearly all of them, so
+    /// the field is absent from their output.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<Stage>,
 }
 
 impl Issue {
@@ -267,7 +298,33 @@ impl Issue {
             artifacts: vec![crate::DEFAULT_ARTIFACT.to_string()],
             trace: Vec::new(),
             approximations: Vec::new(),
+            stages: Vec::new(),
         }
+    }
+
+    /// Record that `checker` handled this finding, and what it made of it.
+    pub fn with_stage(mut self, checker: &'static str, verdict: Verdict, note: impl Into<String>) -> Issue {
+        self.stages.push(Stage {
+            checker,
+            verdict,
+            note: note.into(),
+        });
+        self
+    }
+
+    /// This finding, handed on by another checker: the new owner is `checker`,
+    /// and the history is kept. The first stage is recorded as
+    /// [`Verdict::Proposed`] if nothing had been before.
+    pub fn handed_to(mut self, checker: &'static str, verdict: Verdict, note: impl Into<String>) -> Issue {
+        if self.stages.is_empty() {
+            self.stages.push(Stage {
+                checker: self.checker,
+                verdict: Verdict::Proposed,
+                note: self.message.clone(),
+            });
+        }
+        self.checker = checker;
+        self.with_stage(checker, verdict, note)
     }
 
     pub fn with_trace(mut self, trace: Vec<TraceStep>) -> Issue {

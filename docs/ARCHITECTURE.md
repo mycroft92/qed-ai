@@ -299,6 +299,10 @@ authoritative list.
   record demands on callers, so their `maybe-` issue types stay off by default.
   The heap checker already works this way (`Checker` has `SummaryKind` via
   `Registered::with_summary`).
+- **A real refiner.** The staging mechanism exists (`Checker::REFINES` and `refine`,
+  `Issue::stages`; see [`ROADMAP.md`](ROADMAP.md)), exercised by toy checkers. The
+  first consumer is an over-approximating pass whose candidates the path engine
+  confirms.
 - **Build capture.** The spec is written by hand or by script; a tool that observes
   a build and writes it is deliberately a separate program. See
   [`CLI.md`](CLI.md) §3.

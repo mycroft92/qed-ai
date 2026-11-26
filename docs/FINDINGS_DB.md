@@ -83,7 +83,8 @@ partial rather than treating a gap as a fix.
 
 `issue` is the finding, in **exactly the shape `qed analyze --format json`
 emits** — `checker`, `issue_type`, `procedure`, `loc`, `message`, `soundness`,
-`artifacts`, `trace`, `approximations`. A consumer already parsing reports
+`artifacts`, `trace`, `approximations`, and `stages` when another checker refined
+the finding (absent otherwise). A consumer already parsing reports
 needs no second parser.
 
 | `status` | Means |
@@ -141,6 +142,7 @@ the tables.
 | Highlighted code | `run_sources` → `sources` |
 | The trace, step by step | `issue.trace`, each with its own `loc` |
 | Why it might be wrong | `issue.approximations` |
+| Which checkers stood behind it | `issue.stages`, when it was refined |
 | Which build said so | `runs[run].tool_commit`, `tool_dirty` |
 
 A trace step carries a `procedure` as well as a `loc`, so navigation across

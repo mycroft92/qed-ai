@@ -12,6 +12,7 @@ qed-ir.workspace = true
 qed-absint.workspace = true
 qed-report.workspace = true
 qed-summaries.workspace = true
+serde_json.workspace = true
 serde.workspace = true
 tracing.workspace = true
 
@@ -19,3 +20,4 @@ tracing.workspace = true
 qed-textual.workspace = true
 qed-absint.workspace = true
 qed-summaries.workspace = true
+serde_json.workspace = true

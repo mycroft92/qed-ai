@@ -23,7 +23,7 @@ pub mod log;
 pub mod output;
 pub mod source;
 
-pub use issue::{Approximation, Issue, IssueType, Severity, Soundness, TraceStep};
+pub use issue::{Approximation, Issue, IssueType, Severity, Soundness, Stage, TraceStep, Verdict};
 pub use log::{Coverage, IssueLog};
 pub use output::{
     ToolInfo, json, json_with_source, sarif, sarif_with_source, text, text_with_source,

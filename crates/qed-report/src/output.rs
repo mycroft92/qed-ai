@@ -201,6 +201,13 @@ fn render(log: &IssueLog, tool: &ToolInfo, sources: &mut SourceMap, quote: bool)
             }
         }
 
+        if issue.stages.len() > 1 {
+            let _ = writeln!(out, "\n    passed through:");
+            for stage in &issue.stages {
+                let _ = writeln!(out, "      - {} ({:?}): {}", stage.checker, stage.verdict, stage.note);
+            }
+        }
+
         // The approximations are why a verdict can be wrong, so they are shown
         // with the verdict rather than hidden behind a flag. A reader who
         // disagrees with a finding should be able to see, without asking
@@ -576,6 +583,11 @@ pub fn sarif_with_source(log: &IssueLog, tool: &ToolInfo, sources: &mut SourceMa
                         serde_json::to_value(approximation).unwrap_or(serde_json::Value::Null)
                     })
                     .collect(),
+                stages: issue
+                    .stages
+                    .iter()
+                    .map(|stage| serde_json::to_value(stage).unwrap_or(serde_json::Value::Null))
+                    .collect(),
             },
         })
         .collect();
@@ -798,6 +810,8 @@ struct SarifResultProperties {
     artifacts: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     approximations: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    stages: Vec<serde_json::Value>,
 }
 
 #[derive(Serialize)]

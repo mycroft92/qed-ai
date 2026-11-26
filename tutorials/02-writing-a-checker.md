@@ -387,6 +387,10 @@ pub const REGISTRY: &[Registered] = &[Registered::of::<liveness::Liveness>()];
 
 `qed checkers list`, `--checkers`, and `--disable` all work from that.
 
+(A checker that should confirm or drop *another checker's* findings instead of
+finding its own sets `REFINES` and overrides `refine`; nothing in this tutorial
+needs it. See `docs/ROADMAP.md`, "Staged checkers".)
+
 ### Declaring soundness honestly
 
 `SOUNDNESS` is carried into every finding, so a reader never has to go looking

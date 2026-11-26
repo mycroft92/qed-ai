@@ -278,16 +278,43 @@ analysis — and cheap enough for `leq`, `join` and `widen` to run per node per
 iteration (rule 4). Nothing in wave 1 needs it. The loop-shape recognition in
 `qed-absint::loops` is built to be reused by it.
 
-**Staged checkers: one passing its findings to another.** Not supported today, and
-the gap is specific. Checkers run in registry order over one shared `IssueLog`, and
-the only designed channel between them is the typed per-procedure summary. Missing:
-a declared dependency (`REFINES`), so the driver orders stages and refuses to run a
-refiner without its input; a typed *candidate* a later stage can confirm, refute or
-enrich, with only the last stage emitting an `Issue`; the provenance of each
-stage's verdict on the finding; and cache invalidation of the downstream stage when
-an upstream one changes. It is the same mechanism as "sound first, confirm second"
-above, and it changes the `Checker` trait, so it is decided before a second checker
-needs it, not after.
+**Staged checkers: one passing its findings to another.** *Decided and built
+(2026-11-26), with no real refiner yet.* The mechanism is the smallest that gives
+the four things a pipeline needs, and it is additive: existing checkers did not
+change.
+
+- **A declared dependency.** `Checker::REFINES: &[&str]`, empty by default. A
+  refiner is ordered after what it names (`qed_checkers::stage_order`), and `qed
+  analyze --checkers` refuses one whose upstream is not being run, because running
+  it would hand it nothing and report a clean bill from a pipeline that never ran.
+  A test pins that `REGISTRY` lists every refiner after its upstream.
+- **A candidate a later stage can confirm, refute or enrich.** There is no new
+  candidate type: an upstream finding is an `Issue`, and `Checker::refine(proc,
+  summaries, upstream, log)` is handed the ones its upstream raised *in this
+  procedure*. What it reports is what the pipeline stands behind; what it does not
+  report is refuted. The default `refine` passes everything through, so a refiner
+  that cannot decide a case degrades to its upstream's answer, not to silence.
+  Nothing about an `Issue` is typed by *who* may refine it. That was considered and
+  left out: a typed candidate per pair of stages is a lot of ceremony for one
+  consumer, and an `Issue` already carries a location, a message, a trace and its
+  approximations.
+- **Per-stage provenance.** `Issue::stages: Vec<Stage { checker, verdict, note }>`
+  with `Verdict::{Proposed, Confirmed, Enriched, Unconfirmed}`, appended by
+  `Issue::handed_to`. It is absent from the output of a finding nobody refined
+  (nearly all of them), shown as "passed through" in the text report, and carried
+  in JSON, SARIF properties and the findings database. Soundness is per finding
+  because `handed_to` leaves the choice of `soundness` to the refiner, which is
+  what "confirmed by a real path" needs.
+- **Cache invalidation.** None needed *for a refiner that reads only its upstream's
+  findings in the same procedure*: both run in one step, which re-runs exactly when
+  the procedure or a summary it read changes. A refiner that reads *another
+  procedure's* verdict must publish a summary of its own (`SummaryKind`), and the
+  existing transitive invalidation then covers it. This is a rule the trait cannot
+  enforce, so it is written on `REFINES`.
+
+**Open.** No refiner exists. The first real one is "sound first, confirm second"
+(above), which waits on an over-approximating pass; until then the mechanism is
+exercised by toy checkers in `crates/qed-checkers/tests/stages.rs`.
 
 ### Wave 2 — preconditions (**P**) — **mostly absorbed into wave 1**
 

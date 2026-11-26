@@ -54,14 +54,22 @@ will work for any language that has a front end.
 
 The binary needs a list of all checkers to run them by name. That list is the
 **registry** (`REGISTRY` in `qed-checkers/src/lib.rs`). Each entry holds the
-checker's name, soundness, issue types, and three function pointers: `run`,
-`warm` and `flush` (the last two load and save summaries for the cache, chapter
+checker's name, soundness, issue types, what it refines, and function pointers:
+`run`, `refine`, `warm` and `flush` (the last two load and save summaries for the cache, chapter
 12).
 
 Dynamic dispatch exists *only* at this boundary, and even here it is a function
 pointer, not a trait object. Inside a checker everything is concrete types known
 at compile time, so the compiler can optimize the hot loop. (One of the project's
 design rules: *no `dyn` on the hot path.*)
+
+A checker can also declare that it **refines** another (`REFINES`). It then runs
+after it, is handed the findings that other checker raised in the same procedure,
+and reports only the ones it stands behind; each finding keeps a list of the
+stages it passed through. No checker does this yet. The mechanism is there so the
+first one that needs it does not have to change the checker interface to get it.
+Asking for a refiner without the checker it refines is an error, for the same
+reason as above.
 
 Which checkers run?
 

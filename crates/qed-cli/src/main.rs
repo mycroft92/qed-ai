@@ -194,6 +194,9 @@ fn checkers(args: &[String]) -> ExitCode {
             };
             println!("{}  —  {}", checker.name, checker.summary);
             println!("  soundness: {}", checker.soundness);
+            if !checker.refines.is_empty() {
+                println!("  refines: {}", checker.refines.join(", "));
+            }
             println!("  reports:");
             for issue_type in checker.issue_types {
                 println!(

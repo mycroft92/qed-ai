@@ -21,7 +21,7 @@ pub mod uninitialized;
 pub mod unused_parameter;
 
 use qed_ir::Procdesc;
-use qed_report::{IssueLog, IssueType, Soundness};
+use qed_report::{Issue, IssueLog, IssueType, Soundness};
 use qed_summaries::{Cache, Hashes, ProcId, SummaryKind, SummaryStore};
 
 /// What every checker provides.
@@ -52,6 +52,43 @@ pub trait Checker: Send + Sync + 'static {
     /// A procedure with no body is not this method's problem — the driver
     /// filters those out before calling.
     fn analyze(&self, proc: &Procdesc, summaries: &SummaryStore, log: &mut IssueLog);
+
+    /// The checkers whose findings this one is handed, to confirm, enrich or
+    /// drop. Empty for a checker that finds things itself.
+    ///
+    /// A checker that names others here is a **refiner**: the driver runs it
+    /// after them, in the same step for the same procedure, and calls
+    /// [`refine`](Self::refine) instead of [`analyze`](Self::analyze). It cannot
+    /// run without them (`qed analyze --checkers` refuses), and it is listed
+    /// after them in [`REGISTRY`] (a test pins that).
+    ///
+    /// Same step, same procedure is what makes invalidation free: a refiner's
+    /// input is its upstream's findings *for this procedure*, which change only
+    /// when the procedure or a summary it read changes, and that is exactly when
+    /// the driver re-runs every stage on it. A refiner that reads *another
+    /// procedure's* verdict has to say so with a summary of its own.
+    const REFINES: &'static [&'static str] = &[];
+
+    /// Take the findings upstream raised in `proc`, and report what this stage
+    /// stands behind. **Nothing reported is nothing found**: a candidate this
+    /// stage drops is refuted, and one it passes on should say, through
+    /// [`Issue::handed_to`], what this stage made of it.
+    ///
+    /// The default confirms nothing and refutes nothing, passing every
+    /// candidate through untouched — so a refiner that cannot handle a case
+    /// degrades to its upstream's answer rather than to silence.
+    fn refine(
+        &self,
+        proc: &Procdesc,
+        summaries: &SummaryStore,
+        upstream: Vec<Issue>,
+        log: &mut IssueLog,
+    ) {
+        let _ = (proc, summaries);
+        for issue in upstream {
+            log.report(issue);
+        }
+    }
 }
 
 /// A checker erased for the registry.
@@ -66,6 +103,10 @@ pub struct Registered {
     pub summary: &'static str,
     pub issue_types: &'static [IssueType],
     pub run: fn(&Procdesc, &SummaryStore, &mut IssueLog),
+    /// The checkers this one refines; see [`Checker::REFINES`].
+    pub refines: &'static [&'static str],
+    /// Refine upstream's findings for one procedure.
+    pub refine: fn(&Procdesc, &SummaryStore, Vec<Issue>, &mut IssueLog),
     /// Load this checker's cached summary for a procedure into the store.
     /// Returns whether there was one to load.
     ///
@@ -89,6 +130,8 @@ impl Registered {
             summary: C::SUMMARY,
             issue_types: C::ISSUE_TYPES,
             run: run::<C>,
+            refines: C::REFINES,
+            refine: refine::<C>,
             warm: no_warm,
             flush: no_flush,
         }
@@ -107,6 +150,8 @@ impl Registered {
             summary: C::SUMMARY,
             issue_types: C::ISSUE_TYPES,
             run: run::<C>,
+            refines: C::REFINES,
+            refine: refine::<C>,
             warm: warm::<C>,
             flush: flush::<C>,
         }
@@ -115,6 +160,66 @@ impl Registered {
 
 fn run<C: Checker + Default>(proc: &Procdesc, summaries: &SummaryStore, log: &mut IssueLog) {
     C::default().analyze(proc, summaries, log);
+}
+
+fn refine<C: Checker + Default>(
+    proc: &Procdesc,
+    summaries: &SummaryStore,
+    upstream: Vec<Issue>,
+    log: &mut IssueLog,
+) {
+    C::default().refine(proc, summaries, upstream, log);
+}
+
+/// Run `stages` over one procedure: each finder as it comes, each refiner on
+/// what the finders it names raised in this procedure.
+///
+/// `stages` must be in an order [`stage_order`] accepts. The one place a
+/// checker is run, so that staging is not something a caller can forget.
+pub fn run_stages(
+    stages: &[&Registered],
+    proc: &Procdesc,
+    summaries: &SummaryStore,
+    log: &mut IssueLog,
+) {
+    for stage in stages {
+        if stage.refines.is_empty() {
+            (stage.run)(proc, summaries, log);
+        } else {
+            let upstream = log.take_from(&proc.name(), stage.refines);
+            (stage.refine)(proc, summaries, upstream, log);
+        }
+    }
+}
+
+/// `chosen`, reordered so every refiner follows what it refines.
+///
+/// A refiner whose upstream is not in `chosen` is an error naming what is
+/// missing: running it anyway would hand it nothing and report a clean bill
+/// from a pipeline that never ran. Otherwise the order is stable — checkers
+/// that do not depend on each other stay where they were.
+pub fn stage_order(chosen: Vec<&'static Registered>) -> Result<Vec<&'static Registered>, String> {
+    for stage in &chosen {
+        for needed in stage.refines {
+            if !chosen.iter().any(|c| c.name == *needed) {
+                return Err(format!(
+                    "`{}` refines the findings of `{needed}`, which is not among the checkers \
+                     being run; add `{needed}` to --checkers",
+                    stage.name
+                ));
+            }
+        }
+    }
+    let mut ordered: Vec<&'static Registered> = Vec::new();
+    let mut pending = chosen;
+    while !pending.is_empty() {
+        let ready = pending
+            .iter()
+            .position(|c| c.refines.iter().all(|r| ordered.iter().any(|o| o.name == *r)))
+            .ok_or_else(|| "checkers refine each other in a cycle".to_string())?;
+        ordered.push(pending.remove(ready));
+    }
+    Ok(ordered)
 }
 
 fn warm<C: SummaryKind>(

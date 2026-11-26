@@ -41,6 +41,10 @@ unchanged work. Ch. 12.
 **CFG (control flow graph).** The flowchart of a procedure: nodes joined by jumps.
 Ch. 4.
 
+**Refiner.** A checker that declares `REFINES` another: it runs after it and is
+handed its findings for a procedure to confirm, enrich or drop. Each finding it
+keeps records the stages it passed through.
+
 **Checker.** A domain plus a transfer function plus a rule for turning results into
 findings. Ch. 9.
 

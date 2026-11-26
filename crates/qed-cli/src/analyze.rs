@@ -376,9 +376,7 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
         &summaries.global_constants(),
     ));
     let run_checkers = |ctx: &qed_driver::AnalysisCtx<'_>, log: &mut qed_report::IssueLog| {
-        for checker in &checkers {
-            (checker.run)(ctx.proc, ctx.summaries, log);
-        }
+        qed_checkers::run_stages(&checkers, ctx.proc, ctx.summaries, log);
     };
 
     // Scoped to this artifact. Two artifacts share one file but never each
@@ -652,7 +650,15 @@ fn select(options: &Options) -> Option<Vec<&'static Registered>> {
         );
         return None;
     }
-    Some(chosen)
+    // A refiner runs after what it refines, and not at all without it.
+    match qed_checkers::stage_order(chosen) {
+        Ok(ordered) => Some(ordered),
+        Err(reason) => {
+            error!(%reason, "checkers cannot be staged");
+            eprintln!("qed: {reason}");
+            None
+        }
+    }
 }
 
 fn load(path: &std::path::Path) -> Option<Module> {

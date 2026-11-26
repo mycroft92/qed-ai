@@ -158,6 +158,18 @@ impl IssueLog {
         }
     }
 
+    /// Take out the findings `checkers` raised in `procedure`, to hand to a
+    /// stage that refines them. What it wants to keep it reports again; what it
+    /// does not is gone, which is how a refuted candidate disappears.
+    pub fn take_from(&mut self, procedure: &qed_ir::Procname, checkers: &[&str]) -> Vec<Issue> {
+        let (taken, kept): (Vec<Issue>, Vec<Issue>) = std::mem::take(&mut self.issues)
+            .into_iter()
+            .partition(|issue| issue.procedure == *procedure && checkers.contains(&issue.checker));
+        self.issues = kept;
+        self.seen = self.issues.iter().map(|issue| issue.dedup_key()).collect();
+        taken
+    }
+
     /// Drop every finding `keep` rejects.
     ///
     /// Filtering belongs here rather than in each checker so that the

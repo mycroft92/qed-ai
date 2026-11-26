@@ -320,6 +320,11 @@ pub trait Checker: 'static {
 }
 ```
 
+A checker may declare `REFINES: &[&str]` and override `refine`, in which case it
+runs after those checkers, in the same step, and is handed their findings for the
+procedure to confirm, enrich or drop; a finding keeps `stages` recording who stood
+behind it. See `docs/ROADMAP.md`, "Staged checkers".
+
 Summaries are stored as `Arc<dyn Any + Send + Sync>` keyed by `(ProcId, TypeId)`
 behind a typed façade — no checker ever handles `Any`. They serialize for the
 incremental cache but stay in memory as `Arc` within a run.
