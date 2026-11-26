@@ -25,6 +25,9 @@ fn findings(source: &str) -> Vec<(String, u32)> {
 
     let summaries = SummaryStore::new();
     summaries.set_global_constants(qed_ir::global_constants([&module]));
+    summaries.set_return_constants(qed_absint::domains::scalar::return_constants::<
+        qed_absint::domains::interval_set::Intervals,
+    >([&module], &summaries.global_constants()));
     let mut log = IssueLog::new();
     for proc in &module.procedures {
         if proc.attrs.is_defined {
@@ -423,4 +426,44 @@ define f() : i32 !1:1 {
     // The same shape over a global that may change stays a maybe.
     let mutable = source.replace("global static const @K : i32 = 1", "global @K : i32");
     assert_eq!(maybe(&mutable), vec![4]);
+}
+
+#[test]
+fn a_call_that_always_returns_one_value_settles_the_branch() {
+    // Juliet's flow variants 08 and 11: `if (staticReturnsTrue())`. The callee
+    // returns the same integer on every path, so the other arm is not a path.
+    let source = r#"
+.language = c
+define returnsTrue() : i32 !1:1 {
+  #entry [start]:
+    ret 1
+}
+
+define f() : i32 !2:1 {
+  local &var : i32;
+
+  #entry [start]:
+    var_begin &var : i32 !3:7
+    %n0 = call returnsTrue() : i32 !4:7
+    jmp #then, #else
+
+  #then [prune]:
+    prune [if] %n0 !4:7
+    store &var <- 5 : i32 !4:16
+    jmp #join
+
+  #else [prune]:
+    prune [if] not %n0 !4:7
+    jmp #join
+
+  #join [join]:
+    %n1 = load &var : i32 !5:10
+    ret %n1
+}
+"#;
+    assert!(findings(source).is_empty(), "{:?}", findings(source));
+
+    // A callee that depends on something unknown settles nothing.
+    let unknown = source.replace("ret 1", "%r = call rand() : i32 !1:5\n    ret %r");
+    assert_eq!(maybe(&unknown), vec![5]);
 }

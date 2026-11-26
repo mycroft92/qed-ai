@@ -258,7 +258,8 @@ impl Checker for Uninitialized {
                 marker: PhantomData,
             },
             scalar: ScalarAnalysis::new(proc)
-                .with_constants(summaries.global_constants().as_ref().clone()),
+                .with_constants(summaries.global_constants().as_ref().clone())
+                .with_return_constants(summaries.return_constants().as_ref().clone()),
         });
         let invariants = fixpoint::analyze(&transfer, &cfg);
         if !invariants.converged() {

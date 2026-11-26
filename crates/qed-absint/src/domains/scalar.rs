@@ -115,6 +115,8 @@ pub struct ScalarAnalysis<C, V> {
     /// Globals that never change ([`qed_ir::global_constants`]), read as their
     /// literal.
     constants: std::collections::HashMap<Pvar, i128>,
+    /// Procedures that always return one integer ([`return_constant`]).
+    returns: std::collections::HashMap<qed_ir::Procname, i128>,
     marker: PhantomData<fn() -> (C, V)>,
 }
 
@@ -123,6 +125,7 @@ impl<C: ProcCfg, V: ScalarValue> ScalarAnalysis<C, V> {
         ScalarAnalysis {
             escaping: escaping_places(proc),
             constants: Default::default(),
+            returns: Default::default(),
             marker: PhantomData,
         }
     }
@@ -132,6 +135,15 @@ impl<C: ProcCfg, V: ScalarValue> ScalarAnalysis<C, V> {
     /// write, so the value holds on every path.
     pub fn with_constants(mut self, constants: std::collections::HashMap<Pvar, i128>) -> Self {
         self.constants = constants;
+        self
+    }
+
+    /// Read a call to one of these procedures as its constant result.
+    pub fn with_return_constants(
+        mut self,
+        returns: std::collections::HashMap<qed_ir::Procname, i128>,
+    ) -> Self {
+        self.returns = returns;
         self
     }
 
@@ -333,8 +345,15 @@ impl<C: ProcCfg, V: ScalarValue> TransferFunctions for ScalarAnalysis<C, V> {
             }
             // Same reasoning as an unresolved store: a callee reaches only
             // places whose address escaped, and those are untracked.
-            Instr::Call { ret, .. } => match ret {
-                Some(id) => (env.insert(Place::Temp(*id), V::top()), links),
+            Instr::Call { ret, callee, .. } => match ret {
+                Some(id) => {
+                    let known = match callee {
+                        Exp::Const(Const::Fun(name)) => self.returns.get(name),
+                        _ => None,
+                    };
+                    let value = known.map_or_else(V::top, |c| V::constant(*c));
+                    (env.insert(Place::Temp(*id), value), links)
+                }
                 None => (env, links),
             },
             Instr::Metadata { md, .. } => match md {
@@ -463,4 +482,71 @@ pub(crate) fn evaluate(op: BinOp, a: i128, b: i128) -> bool {
         BinOp::Ge => a >= b,
         _ => true,
     }
+}
+
+/// The one integer `proc` returns on every path, if there is one.
+///
+/// `int globalReturnsTrue() { return 1; }` and `return STATIC_CONST_TRUE;` are
+/// the cases that matter: a caller branching on the result has one live arm.
+/// Calls inside `proc` are unknown, so a procedure whose result depends on one
+/// answers `None`; the answer is the same on every run of the same program,
+/// which is all a caller may rely on.
+pub fn return_constant<V: ScalarValue>(
+    proc: &Procdesc,
+    constants: &std::collections::HashMap<Pvar, i128>,
+) -> Option<i128> {
+    use crate::cfg::Forward;
+    use qed_ir::Terminator;
+
+    let analysis: ScalarAnalysis<Forward<'_>, V> =
+        ScalarAnalysis::new(proc).with_constants(constants.clone());
+    let cfg = Forward::new(proc);
+    let invariants = crate::fixpoint::analyze(&analysis, &cfg);
+    if !invariants.converged() {
+        return None;
+    }
+    let mut result: Option<i128> = None;
+    for node in proc.nodes() {
+        let Terminator::Ret(Some(exp)) = &node.terminator else {
+            continue;
+        };
+        let Some(Lifted::Value(Pair { first: env, .. })) = invariants.post(node.id) else {
+            continue; // unreachable
+        };
+        let value = analysis.eval(env, exp).as_constant()?;
+        match result {
+            Some(seen) if seen != value => return None,
+            _ => result = Some(value),
+        }
+    }
+    result
+}
+
+/// [`return_constant`] over every defined procedure of `modules`, merged by
+/// name: a name defined twice (a unit's own copy, a model) is a constant only if
+/// every definition says the same thing.
+pub fn return_constants<'a, V: ScalarValue>(
+    modules: impl IntoIterator<Item = &'a qed_ir::Module>,
+    constants: &std::collections::HashMap<Pvar, i128>,
+) -> std::collections::HashMap<qed_ir::Procname, i128> {
+    let mut found: std::collections::HashMap<qed_ir::Procname, Option<i128>> = Default::default();
+    for proc in modules
+        .into_iter()
+        .flat_map(|module| &module.procedures)
+        .filter(|proc| proc.attrs.is_defined)
+    {
+        let value = return_constant::<V>(proc, constants);
+        found
+            .entry(proc.name().clone())
+            .and_modify(|seen| {
+                if *seen != value {
+                    *seen = None;
+                }
+            })
+            .or_insert(value);
+    }
+    found
+        .into_iter()
+        .filter_map(|(name, value)| Some((name, value?)))
+        .collect()
 }

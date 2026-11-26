@@ -22,6 +22,8 @@ themselves see [`CLAUDE.md`](../CLAUDE.md); for the lattice theory see
         │
         ├─ qed_ir::global_constants ── which globals never change; handed to
         │                              the checkers through SummaryStore
+        ├─ scalar::return_constants ── which procedures always return one
+        │                              integer; the same route
         │
         ├─ qed_ir::validate    ── well-formedness; a frontend's self-check
         │

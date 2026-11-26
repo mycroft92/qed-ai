@@ -874,3 +874,16 @@ first attempt used `Origin`, and `global_error = local_error` in cJSON became a
 `stack-address-escape` (the corpora baseline caught it). Juliet: recall 1265 -> 1277,
 good-function findings 69 -> 55. **Open:** a by-value struct handed to a call with no
 summary does not carry the pointers in its fields as escaped (as before).
+
+**30. A callee that always returns one value.** `if (globalReturnsTrue())` forked
+the scalar half of `uninitialized`, and the dead arm's missing assignment was
+reported. `scalar::return_constant` runs the scalar analysis over a procedure and
+answers the one integer every reachable `ret` returns (`return 1;`, `return
+STATIC_CONST_TRUE;`); `scalar::return_constants` does it for an artifact, dropping a
+name whose definitions disagree. The CLI hands the table to the checkers through
+`SummaryStore::set_return_constants`, and `ScalarAnalysis::with_return_constants`
+reads a call to such a procedure as the constant. Only `uninitialized` is wired:
+`constant-condition` would start reporting `if (STATIC_CONST_TRUE)`, which wants a
+decision of its own. Juliet: good-function findings 55 -> 37 (CWE457 28 -> 10),
+recall and corpora unchanged. **Open:** a callee whose result flows from another
+call is unknown; that wants the latent/manifest treatment, which is not built.

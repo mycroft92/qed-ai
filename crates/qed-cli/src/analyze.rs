@@ -369,6 +369,12 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
     summaries.set_global_constants(qed_ir::global_constants(
         borrowed.iter().copied().chain(borrowed_models.iter().copied()),
     ));
+    summaries.set_return_constants(qed_absint::domains::scalar::return_constants::<
+        qed_absint::domains::interval_set::Intervals,
+    >(
+        borrowed.iter().copied().chain(borrowed_models.iter().copied()),
+        &summaries.global_constants(),
+    ));
     let run_checkers = |ctx: &qed_driver::AnalysisCtx<'_>, log: &mut qed_report::IssueLog| {
         for checker in &checkers {
             (checker.run)(ctx.proc, ctx.summaries, log);

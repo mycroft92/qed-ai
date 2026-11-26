@@ -71,13 +71,14 @@ changes is read as its initializer (`docs/HEAP.md` §11 item 27): good-function 
 went from 194 to 166, and to 83 once the `uninitialized` checker read them too and a
 `static` defined in many units stopped being dropped (HEAP.md item 27). What is left:
 variants 08 and 11 branch on `staticReturnsFalse()` and
-`globalReturnsFalse()`, and `uninitialized` does not read what a callee returns, so
-they need the latent/manifest treatment the scalar checkers are waiting for; variants
-66 was a summary that could not find the caller's array element (fixed, HEAP.md item
+`globalReturnsFalse()`: `uninitialized` now reads a callee that returns one constant
+(HEAP.md item 30), taking good-function findings to 37, though a callee whose result
+depends on another call is still unknown (the latent/manifest treatment is not built);
+variant 66 was a summary that could not find the caller's array element (fixed, HEAP.md item
 28); 67 passed a struct by value, whose fields hang off the callee's own formal cell and so
 never reached the summary (fixed, HEAP.md item 29); the CWE401 false positives left
-are variants 10 and 14, an external non-const global; an external non-const global (`globalTrue`) is
-correctly never assumed constant.
+are variants 10 and 14, an external non-const global (`globalTrue`), which is correctly
+never assumed constant.
 
 **3. Data that crosses a boundary the domain cannot follow (recall).** Flow variants
 34 (union; the plugin refuses union locals, 136 procedures), 44 and 65 (function

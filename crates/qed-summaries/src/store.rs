@@ -66,6 +66,7 @@ pub struct SummaryStore {
     /// the store is the one thing every checker is handed, and it is as
     /// per-artifact as the summaries are.
     constants: RwLock<Arc<HashMap<qed_ir::Pvar, i128>>>,
+    returns: RwLock<Arc<HashMap<qed_ir::Procname, i128>>>,
 }
 
 impl Default for SummaryStore {
@@ -80,6 +81,7 @@ impl SummaryStore {
             shards: (0..SHARDS).map(|_| RwLock::new(HashMap::new())).collect(),
             generation: AtomicU64::new(0),
             constants: RwLock::new(Arc::default()),
+            returns: RwLock::new(Arc::default()),
         }
     }
 
@@ -88,6 +90,21 @@ impl SummaryStore {
         if let Ok(mut slot) = self.constants.write() {
             *slot = Arc::new(constants);
         }
+    }
+
+    /// Record which procedures always return one integer.
+    pub fn set_return_constants(&self, returns: HashMap<qed_ir::Procname, i128>) {
+        if let Ok(mut slot) = self.returns.write() {
+            *slot = Arc::new(returns);
+        }
+    }
+
+    /// The procedures that always return one integer, and what it is.
+    pub fn return_constants(&self) -> Arc<HashMap<qed_ir::Procname, i128>> {
+        self.returns
+            .read()
+            .map(|slot| Arc::clone(&slot))
+            .unwrap_or_default()
     }
 
     /// The globals that never change, and their values. Empty until set.

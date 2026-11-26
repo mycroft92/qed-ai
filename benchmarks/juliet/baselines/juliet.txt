@@ -8,7 +8,7 @@ CWE476      270      264      234       36        0
 CWE401      868      848      501      367       25
 CWE775      114       74       33       81        2
 CWE562        2        2        1        1        0
-CWE457      560      560      180      380       28
+CWE457      560      560      180      380       10
 CWE590      612      594        0      612        0
 
-overall: 1277 of 2792 cases detected (45.7%), 55 with a finding in a good function
+overall: 1277 of 2792 cases detected (45.7%), 37 with a finding in a good function
