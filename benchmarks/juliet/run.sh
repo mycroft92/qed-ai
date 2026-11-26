@@ -97,7 +97,7 @@ while IFS=$'\t' read -r cwe dir types; do
 
   json="$out/findings.json"
   "$qed" analyze --format json --checkers heap,uninitialized \
-    --models "$here/models" "$out"/*.qed >"$json" 2>"$out/err" || true
+    --whole-program --models "$here/models" "$out"/*.qed >"$json" 2>"$out/err" || true
   if [ ! -s "$json" ]; then
     echo "  $cwe: ANALYSIS FAILED"; tail -3 "$out/err" | sed 's/^/    /'
     exit 1

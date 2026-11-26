@@ -63,6 +63,9 @@ commands:
         --findings-db <path> record this run's findings, with their history
         --models <dir>       load `.qed` models for procedures with no source
                              (see docs/MODELS.md)
+        --whole-program     assume each artifact is the whole program, so a global
+                             nothing in it writes is read as its initializer; every
+                             finding then says so
         --no-default-models  do not load the C library models built into the
                              binary (models/libc.qed)
         --diagnostic <path>  write a support bundle: the findings, the exact IR

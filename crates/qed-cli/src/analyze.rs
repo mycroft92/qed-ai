@@ -45,6 +45,9 @@ struct Options {
     models: Vec<PathBuf>,
     /// Do not load the models built into the binary (`models/libc.qed`).
     no_default_models: bool,
+    /// Assume each artifact is the whole program: a global nothing in it writes
+    /// is read as its initializer. See `qed_ir::global_constants_in`.
+    whole_program: bool,
     /// Show why one finding was reported, named by its stable id.
     explain: Option<String>,
     /// Fail rather than silently doing a full analysis when the cache turns
@@ -126,6 +129,7 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
             }
             "--sequential" => options.sequential = true,
             "--no-default-models" => options.no_default_models = true,
+            "--whole-program" => options.whole_program = true,
             "--models" => {
                 let Some(path) = value("--models") else {
                     return exit::tool_error();
@@ -366,8 +370,9 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
     // carrying the summary across would claim knowledge the link does not
     // support.
     let summaries = SummaryStore::new();
-    summaries.set_global_constants(qed_ir::global_constants(
+    summaries.set_global_constants(qed_ir::global_constants_in(
         borrowed.iter().copied().chain(borrowed_models.iter().copied()),
+        options.whole_program,
     ));
     summaries.set_return_constants(qed_absint::domains::scalar::return_constants::<
         qed_absint::domains::interval_set::Intervals,
@@ -474,6 +479,9 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
 
         // Findings carry the artifact they were found in, so a report over a
         // multi-artifact build says *where* as well as what.
+        if options.whole_program {
+            group_log.annotate(|_| vec![qed_report::Approximation::AssumedWholeProgram]);
+        }
         group_log.tag_artifact(&artifact.id);
         log.merge(group_log);
         modules.extend(group_modules);
@@ -730,7 +738,14 @@ fn open_cache(options: &Options) -> Result<Option<qed_summaries::Cache>, ExitCod
         .map(|p| p.display().to_string())
         .unwrap_or_default();
 
-    match qed_summaries::Cache::open(path, build.commit, root) {
+    // A flag that changes what a procedure's summary says is part of the
+    // cache's identity: a cache written without it must not answer with it.
+    let analyzer = if options.whole_program {
+        format!("{}+whole-program", build.commit)
+    } else {
+        build.commit.to_string()
+    };
+    match qed_summaries::Cache::open(path, analyzer, root) {
         Ok(cache) => {
             if options.require_warm && cache.is_empty() {
                 error!(path = %path.display(), "cache is empty");

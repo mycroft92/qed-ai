@@ -82,6 +82,7 @@ gone and the frontend contract no longer has an independent test.
 | `-X <checker>.<key>=<value>` | Set one checker option (§4) |
 | `--fail-on <severity>` | Minimum severity that makes the exit code non-zero |
 | `--jobs <n>` | Parallelism; defaults to available cores |
+| `--whole-program` | Assume each artifact is the whole program, so a global nothing in it writes is read as its initializer. Every finding then carries `assumed-whole-program`. Off by default: a library's public globals are written by its clients |
 | `--explain <id>` | Why one finding was reported, by its stable id |
 | `--diagnostic <path>` | A support bundle: findings, the IR analyzed, and the build |
 | `--trace <procedure>` | (global) abstract state around every instruction |

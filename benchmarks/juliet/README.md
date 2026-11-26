@@ -76,9 +76,14 @@ variants 08 and 11 branch on `staticReturnsFalse()` and
 depends on another call is still unknown (the latent/manifest treatment is not built);
 variant 66 was a summary that could not find the caller's array element (fixed, HEAP.md item
 28); 67 passed a struct by value, whose fields hang off the callee's own formal cell and so
-never reached the summary (fixed, HEAP.md item 29); the CWE401 false positives left
-are variants 10 and 14, an external non-const global (`globalTrue`), which is correctly
-never assumed constant.
+never reached the summary (fixed, HEAP.md item 29); and variants 10 and 14 read an
+external non-const global (`globalTrue`), which is a constant only if the artifact is
+the whole program: the benchmark passes `--whole-program` and defines those three
+globals in `models/support.qed` (HEAP.md item 31). **Good-function findings are now 0.**
+Read that number for what it is: Juliet's patterns are formulaic, `--whole-program` is
+an assumption the real corpora are not run under, and the tool was tuned against this
+suite. It says the rules are right for these patterns, not that precision on real code
+is perfect; `../run.sh --analyze` is that measure.
 
 **3. Data that crosses a boundary the domain cannot follow (recall).** Flow variants
 34 (union; the plugin refuses union locals, 136 procedures), 44 and 65 (function

@@ -887,3 +887,19 @@ reads a call to such a procedure as the constant. Only `uninitialized` is wired:
 decision of its own. Juliet: good-function findings 55 -> 37 (CWE457 28 -> 10),
 recall and corpora unchanged. **Open:** a callee whose result flows from another
 call is unknown; that wants the latent/manifest treatment, which is not built.
+
+**31. An external global nothing writes, under `--whole-program`.** `int globalTrue =
+1;` is not `const` and not `static`, so another unit could write it, and the table
+rightly left it out. Whether anything can is a fact about the *build*, not the code,
+so it is a flag: `qed analyze --whole-program` says each artifact is the whole
+program, and `qed_ir::global_constants_in(modules, true)` then also fixes an
+initialized non-`static` global that no module writes or lets escape (a write in
+*any* unit defeats it). The assumption is not hidden: every finding in such a run
+carries `Approximation::AssumedWholeProgram`, and the flag is part of the summary
+cache's identity, so a cache written without it does not answer with it. Juliet runs
+with the flag, and defines `globalTrue/False/Five` in `models/support.qed` because
+`io.c` cannot be lowered. Good-function findings 37 -> 0, recall unchanged, corpora
+unchanged (they are not run with it). **Open:** a change to a global's initializer in
+*another* file does not invalidate a cached summary that read it; the cache keys a
+procedure by its own IR. A coarse fix is to put the constants table's digest into the
+cache's identity, as the flag is now.

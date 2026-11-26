@@ -175,6 +175,11 @@ pub enum Approximation {
     /// longer means anything. This is the cost of an under-approximating
     /// search, and the reason `BoundedComplete` is a different claim from
     /// `Sound`. `docs/HEAP.md` §6.
+    /// The run assumed its artifacts are the whole program: no code outside
+    /// them writes a global, so a global they never write was read as its
+    /// initializer (`--whole-program`). If a library or plugin loaded at run time
+    /// does write one, a finding that depended on it may be wrong.
+    AssumedWholeProgram,
     SearchTruncated {
         /// Which limit: `paths` or `unroll`.
         budget: String,
@@ -199,6 +204,10 @@ impl fmt::Display for Approximation {
             Approximation::WidenedLoop { at } => {
                 write!(f, "the loop at {at} was widened, weakening what is known inside it")
             }
+            Approximation::AssumedWholeProgram => f.write_str(
+                "the artifact was assumed to be the whole program, so a global nothing in it \
+                 writes was read as its initializer",
+            ),
             Approximation::NonConvergent => {
                 f.write_str("the analysis did not reach a fixpoint")
             }

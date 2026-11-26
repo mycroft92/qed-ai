@@ -290,3 +290,55 @@ define f() : void {
     // An `extern` declaration elsewhere is a different object we know nothing of.
     assert!(constants(&[fixed, "global @limit : i32"]).is_empty());
 }
+
+fn whole_program_constants(sources: &[&str]) -> Vec<(String, i128)> {
+    let modules: Vec<_> = sources
+        .iter()
+        .map(|s| qed_textual::parse_module(s).unwrap_or_else(|e| panic!("{e}\n{s}")))
+        .collect();
+    let mut out: Vec<_> = qed_ir::global_constants_in(&modules, true)
+        .into_iter()
+        .map(|(pvar, value)| (pvar.name.as_str().to_string(), value))
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn a_whole_program_reads_an_external_global_nothing_writes() {
+    // Juliet's `int globalTrue = 1;`. Not a constant by itself, since another
+    // unit could write it; one the program's own code never writes, under the
+    // assumption that the program is all there is.
+    let reader = "\
+global @flag : i32 = 1
+define f() : i32 {
+  #entry [start]:
+    %n0 = load @flag : i32
+    ret %n0
+}";
+    assert!(constants(&[reader]).is_empty());
+    assert_eq!(whole_program_constants(&[reader]), [("flag".to_string(), 1)]);
+}
+
+#[test]
+fn a_write_in_another_unit_defeats_it() {
+    let defines = "global @flag : i32 = 1";
+    let writes = "\
+global @flag : i32
+define set() : void {
+  #entry [start]:
+    store @flag <- 0 : i32
+    ret
+}";
+    assert!(whole_program_constants(&[defines, writes]).is_empty());
+    // And an address handed to anything may be written through.
+    let escapes = "\
+global @flag : i32
+declare poke(&p : *i32) : void
+define f() : void {
+  #entry [start]:
+    call poke(@flag : *i32) : void
+    ret
+}";
+    assert!(whole_program_constants(&[defines, escapes]).is_empty());
+}

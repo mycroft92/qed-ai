@@ -89,15 +89,35 @@ impl Default for Module {
 pub fn global_constants<'a>(
     modules: impl IntoIterator<Item = &'a Module>,
 ) -> std::collections::HashMap<Pvar, i128> {
-    use std::collections::HashMap;
+    global_constants_in(modules, false)
+}
+
+/// [`global_constants`], optionally assuming `modules` are the **whole
+/// program**: nothing outside them writes a global.
+///
+/// That is the one extra rule. A non-`static`, non-`const` global with an
+/// initializer that no module writes or lets escape is then fixed too — Juliet's
+/// `int globalTrue = 1;`. It is an assumption about the build rather than a fact
+/// about the code, which is why it is a flag the caller sets and not the
+/// default: a library's public `int verbose = 0;` is written by its clients, and
+/// treating it as zero would make every `if (verbose)` arm dead. A caller that
+/// sets it should say so in what it reports.
+pub fn global_constants_in<'a>(
+    modules: impl IntoIterator<Item = &'a Module>,
+    whole_program: bool,
+) -> std::collections::HashMap<Pvar, i128> {
+    use std::collections::{HashMap, HashSet};
     let modules: Vec<&Module> = modules.into_iter().collect();
     let mut found: HashMap<Pvar, Option<i128>> = HashMap::new();
     // Names with a declaration that is not itself a fixed, initialized one.
     let mut loose: std::collections::HashSet<Pvar> = Default::default();
-    for module in &modules {
-        let written = written_globals(module);
+    let per_module: Vec<HashSet<Pvar>> = modules.iter().map(|m| written_globals(m)).collect();
+    let anywhere: HashSet<Pvar> = per_module.iter().flatten().copied().collect();
+    for (module, written) in modules.iter().zip(&per_module) {
         for global in &module.globals {
-            let fixed = global.readonly || (global.internal && !written.contains(&global.pvar));
+            let fixed = global.readonly
+                || (global.internal && !written.contains(&global.pvar))
+                || (whole_program && !global.internal && !anywhere.contains(&global.pvar));
             let Some(value) = global.init.filter(|_| fixed) else {
                 loose.insert(global.pvar);
                 // An initialized global that can change: the name is not a

@@ -16,6 +16,12 @@ global const @GLOBAL_CONST_TRUE : i32 = 1
 global const @GLOBAL_CONST_FALSE : i32 = 0
 global const @GLOBAL_CONST_FIVE : i32 = 5
 
+// Not `const`: another unit could write them, so they are constants only under
+// `--whole-program`, which the benchmark passes. No test case writes one.
+global @globalTrue : i32 = 1
+global @globalFalse : i32 = 0
+global @globalFive : i32 = 5
+
 define globalReturnsTrue() : i32 !0:0 {
   #entry [start]:
     ret 1
