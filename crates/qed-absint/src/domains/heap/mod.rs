@@ -299,7 +299,7 @@ impl<V: ScalarValue> HeapState<V> {
                 continue;
             }
             if let Some(edges) = self.graph.get(&next) {
-                pending.extend(edges.values().copied());
+                pending.extend(owned(edges));
             }
         }
         seen
@@ -764,6 +764,7 @@ impl<V: ScalarValue> HeapState<V> {
             Access::Field(ty, field) => (0, ty.0.index(), field.0.index(), 0, 0),
             Access::Deref => (1, 0, 0, 0, 0),
             Access::Origin => (4, 0, 0, 0, 0),
+            Access::Copy => (5, 0, 0, 0, 0),
             Access::Index(index) => match self.constraint(index).as_constant() {
                 Some(constant) => (2, 0, 0, constant, 0),
                 None => (3, 0, 0, 0, index.index()),
@@ -801,6 +802,15 @@ fn int_range(signed: bool, bits: u16) -> (i128, i128) {
     } else {
         (0, (1i128 << bits) - 1)
     }
+}
+
+/// The targets of an address's edges that it keeps alive. A [`Access::Copy`]
+/// names where a value was read from; it is not a reference to it.
+fn owned(edges: &graph::Edges) -> impl Iterator<Item = AbsVal> + '_ {
+    edges
+        .iter()
+        .filter(|(access, _)| **access != Access::Copy)
+        .map(|(_, target)| *target)
 }
 
 fn rename_access(access: Access, rename: &impl Fn(&AbsVal) -> AbsVal) -> Access {
@@ -1389,6 +1399,18 @@ impl<V: Portable, C: Callees> HeapAnalysis<V, C> {
                     return StepResult::faulted(faults);
                 };
                 let (state, address) = self.eval(state, exp);
+                // A structure read whole is a copy, and what a callee does to
+                // its copy's fields is a question about *these* fields. The
+                // graph keeps fields on addresses, not on values, so the copy
+                // remembers where it came from; a summary's precondition on the
+                // formal's fields is then matched against that source. A fresh
+                // value each time: the contents of the cell say nothing about
+                // fields written one by one.
+                if matches!(ty.kind(), TyKind::Struct(_)) {
+                    let value = self.generator.fresh();
+                    let state = state.set_edge(value, Access::Copy, address);
+                    return StepResult::continuing(state.bind(Place::Temp(*id), value), faults);
+                }
                 let (state, value) = self.access(state, address, Access::Deref);
                 let (state, value) = if matches!(ty.kind(), TyKind::Ptr(_)) {
                     self.as_pointer(state, value)
@@ -1651,7 +1673,7 @@ impl<V: Portable, C: Callees> HeapAnalysis<V, C> {
             }
             seen.push(next);
             if let Some(edges) = state.edges(next) {
-                pending.extend(edges.values().copied());
+                pending.extend(owned(edges));
             }
         }
         seen

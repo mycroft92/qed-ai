@@ -74,9 +74,9 @@ variants 08 and 11 branch on `staticReturnsFalse()` and
 `globalReturnsFalse()`, and `uninitialized` does not read what a callee returns, so
 they need the latent/manifest treatment the scalar checkers are waiting for; variants
 66 was a summary that could not find the caller's array element (fixed, HEAP.md item
-28); 67 passes a struct by value, whose fields hang off the callee's own formal cell
-and so never reach the summary; the other CWE401 false positives are variants 10 and
-14, an external non-const global; an external non-const global (`globalTrue`) is
+28); 67 passed a struct by value, whose fields hang off the callee's own formal cell and so
+never reached the summary (fixed, HEAP.md item 29); the CWE401 false positives left
+are variants 10 and 14, an external non-const global; an external non-const global (`globalTrue`) is
 correctly never assumed constant.
 
 **3. Data that crosses a boundary the domain cannot follow (recall).** Flow variants

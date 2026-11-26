@@ -375,6 +375,7 @@ fn edge_order<V: ScalarValue>(state: &HeapState<V>, access: Access) -> (u8, &'st
         Access::Field(ty, field) => (0, ty.0.as_str(), field.0.as_str(), 0, 0),
         Access::Deref => (1, "", "", 0, 0),
         Access::Origin => (4, "", "", 0, 0),
+        Access::Copy => (5, "", "", 0, 0),
         Access::Index(index) => match state.constraint(index).as_constant() {
             Some(constant) => (2, "", "", constant, 0),
             None => (3, "", "", 0, index.index()),
@@ -414,6 +415,11 @@ fn walk<V: ScalarValue>(
         let mut ordered: Vec<(&Access, &AbsVal)> = outgoing.iter().collect();
         ordered.sort_by_key(|(access, _)| edge_order(state, **access));
         for (access, target) in ordered {
+            // A copy's source is the caller's business and nothing a summary
+            // can say; see `Access::Copy`.
+            if *access == Access::Copy {
+                continue;
+            }
             let label = match access {
                 Access::Field(ty, field) => Label::Field {
                     ty: ty.0.as_str().to_string(),
@@ -421,6 +427,7 @@ fn walk<V: ScalarValue>(
                 },
                 Access::Deref => Label::Deref,
                 Access::Origin => Label::Origin,
+                Access::Copy => continue,
                 Access::Index(index) => Label::Index(numbering.id(*index)),
             };
             let from = numbering.id(base);
@@ -690,6 +697,7 @@ impl<V: Portable, C: Callees> HeapAnalysis<V, C> {
         let mut state = state;
         let mut sigma: HashMap<u32, AbsVal> = HashMap::new();
         let mut frame: HashSet<u32> = HashSet::new();
+        let mut copies: HashSet<u32> = HashSet::new();
 
         // 1. Match the inputs.
         for input in &spec.inputs {
@@ -704,6 +712,25 @@ impl<V: Portable, C: Callees> HeapAnalysis<V, C> {
                         .map(|e| e.to);
                     if let (Some(initial), Some(argument)) = (initial, arguments.get(index as usize)) {
                         sigma.insert(initial, *argument);
+                    }
+                    // A structure passed by value is a copy of a cell the caller
+                    // can name. The callee's reads of its fields hang off the
+                    // formal's own cell, so map that cell to the source and let
+                    // those edges be matched there. Writes to the copy are not
+                    // exported: the postcondition is rooted in the formal's
+                    // *value*, never its cell.
+                    let reads_fields = spec
+                        .pre
+                        .edges
+                        .iter()
+                        .any(|e| e.from == input.address && e.label != Label::Deref);
+                    if reads_fields
+                        && let Some(source) = arguments
+                            .get(index as usize)
+                            .and_then(|argument| state.target(*argument, Access::Copy))
+                    {
+                        sigma.insert(input.address, source);
+                        copies.insert(input.address);
                     }
                 }
                 InputKind::Global => {
@@ -733,7 +760,8 @@ impl<V: Portable, C: Callees> HeapAnalysis<V, C> {
         }
 
         for edge in &spec.pre.edges {
-            if frame.contains(&edge.from) {
+            let copied_field = copies.contains(&edge.from) && edge.label != Label::Deref;
+            if frame.contains(&edge.from) && !copied_field {
                 continue;
             }
             let Some(&from) = sigma.get(&edge.from) else {

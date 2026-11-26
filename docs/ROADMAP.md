@@ -118,7 +118,7 @@ this a graph rather than a list.
 
 | | Piece | What it is | State |
 |---|---|---|---|
-| **H** | Abstract heap | addresses, edges `Field \| Index \| Deref \| Origin`, per-address attributes (`Invalid(reason)`, `Allocated`, `Uninitialized`, `MustBeValid`), value history | **built** — [`HEAP.md`](HEAP.md), build order step 7 |
+| **H** | Abstract heap | addresses, edges `Field \| Index \| Deref \| Origin \| Copy`, per-address attributes (`Invalid(reason)`, `Allocated`, `Uninitialized`, `MustBeValid`), value history | **built** — [`HEAP.md`](HEAP.md), build order step 7 |
 | **M3** | Tier-3 models | intrinsics plus `models/libc.qed`: `malloc`, `free`, `fopen`, `fclose` as specifications | **built** — seven intrinsics, eight C library functions, built into the binary |
 | **P** | Preconditions | a summary recording what a *caller* must guarantee, so a maybe is reported at the caller that violates it | **built, inside H** — a by-product of abduction, as `HEAP.md` §9 argued; not yet applied to the scalar checkers |
 | **S** | Symbolic values | intervals over symbols, so `[0, len-1]` is expressible | not built — build order step 8 |

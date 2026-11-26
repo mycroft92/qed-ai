@@ -73,6 +73,16 @@ pub enum Access {
     /// pointer reaches what it was derived from, and so a use of `p + 1` after
     /// `free(p)` can find that `p` is invalid.
     Origin,
+    /// `copy --Copy--> source` — a structure read whole, and the cell it was
+    /// read from.
+    ///
+    /// The graph keeps fields on addresses, not values, so a struct passed by
+    /// value would otherwise lose the fields a callee reads. Unlike
+    /// [`Access::Origin`] this is *not* ownership: holding a copy does not make
+    /// the source's address reachable (`global = local_struct` must not look
+    /// like `global = &local_struct`), so reachability never follows it, and it
+    /// is never part of a summary. Only applying a summary reads it.
+    Copy,
     /// `*base` — from an address to the value stored there.
     ///
     /// An access rather than a special case, which keeps the graph one uniform

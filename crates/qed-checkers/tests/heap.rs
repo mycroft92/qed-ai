@@ -863,3 +863,94 @@ fn a_callee_that_frees_an_array_element_releases_the_callers_element() {
     );
     assert_eq!(found(&used), [at("use-after-free", "f", 11)]);
 }
+
+const FREE_FIELD_OF_COPY: &str = r#"
+.language = c
+type S {
+  f : *i32;
+}
+define release(&s : S) : void !1:1 {
+  #entry [start]:
+    %a0 = load &s.S.f : *i32 !2:8
+    call __qed_free(%a0 : *i32) : void !2:3
+    ret
+}
+define f() : i32 !5:1 {
+  local &p : *i32;
+  local &s : S;
+  #entry [start]:
+    var_begin &p : *i32 !6:3
+    var_begin &s : S !6:4
+    %n0 = call __qed_alloc() : *i32 !7:7
+    store &p <- %n0 : *i32 !7:5
+    %n1 = load &p : *i32 !8:7
+    jmp #ok, #fail
+  #ok [prune]:
+    prune [if] %n1 !8:7
+    %n2 = load &p : *i32 !9:11
+    store &s.S.f <- %n2 : *i32 !9:3
+    %n3 = load &s : S !10:11
+    call release(%n3 : S) : void !10:3
+    __AFTER__
+    ret 0
+  #fail [prune]:
+    prune [if] not %n1 !8:7
+    ret 0
+}
+"#;
+
+#[test]
+fn a_callee_that_frees_a_field_of_its_struct_argument_frees_the_callers_field() {
+    // Juliet's flow variant 67: the pointer is in `myStruct.structFirst`, the
+    // struct is passed *by value*, and the sink frees the field of its copy.
+    // The copy's fields hang off the callee's own formal cell, which a summary
+    // does not export, so the caller's struct has to be recovered from the value
+    // it passed.
+    assert!(found(&FREE_FIELD_OF_COPY.replace("__AFTER__", "")).is_empty());
+    let used = FREE_FIELD_OF_COPY.replace(
+        "__AFTER__",
+        "%n4 = load &p : *i32 !11:11\n    %n5 = load %n4 : i32 !11:10",
+    );
+    assert_eq!(found(&used), [at("use-after-free", "f", 11)]);
+}
+
+#[test]
+fn a_callee_that_writes_its_copy_of_a_struct_does_not_write_the_callers() {
+    // `s.f = NULL` in the callee changes the callee's copy only; the caller's
+    // pointer is still live, and still leaks if nobody frees it.
+    let source = FREE_FIELD_OF_COPY
+        .replace(
+            "call __qed_free(%a0 : *i32) : void !2:3",
+            "store &s.S.f <- null : *i32 !2:3",
+        )
+        .replace("__AFTER__", "");
+    let run = analyze(&source);
+    assert_eq!(run.found().len(), 1, "{:?}", run.found());
+    assert_eq!(run.found()[0].0, "memory-leak");
+}
+
+#[test]
+fn copying_a_local_struct_into_a_global_is_not_leaking_its_address() {
+    // cJSON: `global_error = local_error;`. The copy remembers the cell it was
+    // read from so that a callee's field reads can be matched there, and that
+    // memory must not look like a reference, or every such assignment is a
+    // `stack-address-escape`.
+    let found = found(
+        r#"
+.language = c
+type S {
+  f : *i32;
+}
+global @g : S
+define f() : i32 !5:1 {
+  local &s : S;
+  #entry [start]:
+    var_begin &s : S !6:3
+    %n0 = load &s : S !7:3
+    store @g <- %n0 : S !7:3
+    ret 0
+}
+"#,
+    );
+    assert!(found.is_empty(), "{found:?}");
+}

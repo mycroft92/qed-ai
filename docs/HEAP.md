@@ -861,3 +861,16 @@ edge up before the index had a value (`qed-absint/bug_summaries/007`). Fixed in 
 summarizer (an index that labels an edge is stated on both sides) and the applier
 (ranges before edges; postcondition indices resolve against the caller's). Juliet
 flow variant 66: recall 1253 -> 1265, good-function findings 83 -> 69.
+
+**29. A structure passed by value.** Fields live on addresses, so a callee's reads of
+its by-value parameter hang off the formal's own cell, which a summary does not
+export, and the caller's `myStruct.structFirst` was never seen to be freed (Juliet
+variant 67). Reading a structure whole now gives a fresh value with a `Copy` edge back
+to the cell it was read from. Applying a summary whose precondition has `Field` edges
+on a formal's cell matches them against that source; the callee's writes to its copy
+are not exported, since the postcondition is rooted in the formal's value. `Copy` is
+deliberately *not* ownership: reachability, escape and summaries never follow it. My
+first attempt used `Origin`, and `global_error = local_error` in cJSON became a
+`stack-address-escape` (the corpora baseline caught it). Juliet: recall 1265 -> 1277,
+good-function findings 69 -> 55. **Open:** a by-value struct handed to a call with no
+summary does not carry the pointers in its fields as escaped (as before).
