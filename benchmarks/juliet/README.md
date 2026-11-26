@@ -68,8 +68,9 @@ calls something.
 **2. Constants the analysis cannot see (false positives). Mostly fixed.** The IR now
 carries a global's initializer, `const` and internal linkage, and a global that never
 changes is read as its initializer (`docs/HEAP.md` §11 item 27): good-function findings
-went from 194 to 166. What is left: the scalar `uninitialized` checker does not read
-the constants (CWE457's 57); variants 08 and 11 branch on `staticReturnsFalse()` and
+went from 194 to 166, and to 83 once the `uninitialized` checker read them too and a
+`static` defined in many units stopped being dropped (HEAP.md item 27). What is left:
+variants 08 and 11 branch on `staticReturnsFalse()` and
 `globalReturnsFalse()`, and `uninitialized` does not read what a callee returns, so
 they need the latent/manifest treatment the scalar checkers are waiting for; variants
 17, 66 and 67 are about 35 of CWE401's remaining false positives and have a different

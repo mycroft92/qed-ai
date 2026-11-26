@@ -266,6 +266,27 @@ fn two_units_with_their_own_static_of_one_name_leave_it_out() {
     let a = "global static const @limit : i32 = 1";
     let b = "global static const @limit : i32 = 2";
     assert!(constants(&[a, b]).is_empty());
-    // Even when the values agree, they are two objects.
-    assert!(constants(&[a, a]).is_empty());
+}
+
+#[test]
+fn two_units_with_a_static_constant_of_one_value_keep_it() {
+    // Two objects, one answer: whichever a procedure reads, the value is 1.
+    // Juliet compiles hundreds of units that each define `STATIC_CONST_TRUE`.
+    let a = "global static const @limit : i32 = 1";
+    assert_eq!(constants(&[a, a]).len(), 1);
+}
+
+#[test]
+fn a_static_constant_beside_a_unit_that_can_change_it_is_left_out() {
+    let fixed = "global static const @limit : i32 = 1";
+    let written = "\
+global static @limit : i32 = 1
+define f() : void {
+  #entry [start]:
+    store @limit <- 2 : i32
+    ret
+}";
+    assert!(constants(&[fixed, written]).is_empty());
+    // An `extern` declaration elsewhere is a different object we know nothing of.
+    assert!(constants(&[fixed, "global @limit : i32"]).is_empty());
 }

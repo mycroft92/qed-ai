@@ -112,6 +112,9 @@ pub type ScalarState<V> = Lifted<Pair<ScalarEnv<V>, LoadLinks>>;
 /// at construction so the transfer functions monomorphize.
 pub struct ScalarAnalysis<C, V> {
     escaping: HashSet<Pvar>,
+    /// Globals that never change ([`qed_ir::global_constants`]), read as their
+    /// literal.
+    constants: std::collections::HashMap<Pvar, i128>,
     marker: PhantomData<fn() -> (C, V)>,
 }
 
@@ -119,8 +122,17 @@ impl<C: ProcCfg, V: ScalarValue> ScalarAnalysis<C, V> {
     pub fn new(proc: &Procdesc) -> Self {
         ScalarAnalysis {
             escaping: escaping_places(proc),
+            constants: Default::default(),
             marker: PhantomData,
         }
+    }
+
+    /// Read these globals as their literal. The table comes from
+    /// [`qed_ir::global_constants`], which only admits a global nothing can
+    /// write, so the value holds on every path.
+    pub fn with_constants(mut self, constants: std::collections::HashMap<Pvar, i128>) -> Self {
+        self.constants = constants;
+        self
     }
 
     /// Places the analysis refuses to track because their address is taken.
@@ -283,6 +295,9 @@ impl<C: ProcCfg, V: ScalarValue> TransferFunctions for ScalarAnalysis<C, V> {
 
         let (env, links) = match instr {
             Instr::Load { id, exp, .. } => match exp {
+                Exp::Lvar(pvar) if self.constants.contains_key(pvar) => {
+                    (env.insert(Place::Temp(*id), V::constant(self.constants[pvar])), links)
+                }
                 Exp::Lvar(pvar) if self.is_tracked(*pvar) => {
                     let value = self.lookup(&env, Place::Var(*pvar));
                     (

@@ -81,28 +81,32 @@ impl Default for Module {
 ///   use of its address other than a plain load: a call that receives `&x` can
 ///   write it.
 ///
-/// A name given two different values, or declared in more than one module where
-/// either is internal, is left out. Two units can each have a `static int
-/// limit`, and one entry cannot be both.
+/// A name given two different values is left out. So is an internal name that
+/// some declaration does not pin down — a unit's own `static int limit` and
+/// another's `extern int limit` are different objects, and one entry cannot be
+/// both. But many units each defining `static const int K = 1` are one answer:
+/// whichever copy a procedure reads, the value is the same, so it stays.
 pub fn global_constants<'a>(
     modules: impl IntoIterator<Item = &'a Module>,
 ) -> std::collections::HashMap<Pvar, i128> {
     use std::collections::HashMap;
     let modules: Vec<&Module> = modules.into_iter().collect();
     let mut found: HashMap<Pvar, Option<i128>> = HashMap::new();
-    let mut declared: HashMap<Pvar, usize> = HashMap::new();
+    // Names with a declaration that is not itself a fixed, initialized one.
+    let mut loose: std::collections::HashSet<Pvar> = Default::default();
     for module in &modules {
         let written = written_globals(module);
         for global in &module.globals {
-            *declared.entry(global.pvar).or_insert(0) += 1;
-            let Some(value) = global.init else { continue };
             let fixed = global.readonly || (global.internal && !written.contains(&global.pvar));
-            if !fixed {
+            let Some(value) = global.init.filter(|_| fixed) else {
+                loose.insert(global.pvar);
                 // An initialized global that can change: the name is not a
                 // constant anywhere, whatever another module says of its own.
-                found.insert(global.pvar, None);
+                if global.init.is_some() {
+                    found.insert(global.pvar, None);
+                }
                 continue;
-            }
+            };
             found
                 .entry(global.pvar)
                 .and_modify(|seen| {
@@ -114,7 +118,7 @@ pub fn global_constants<'a>(
         }
     }
     let shared_internal = |pvar: &Pvar| {
-        declared.get(pvar).copied().unwrap_or(0) > 1
+        loose.contains(pvar)
             && modules
                 .iter()
                 .any(|m| m.globals.iter().any(|g| g.pvar == *pvar && g.internal))

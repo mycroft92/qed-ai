@@ -838,8 +838,18 @@ caller supplied nothing. An unmodelled call no longer forgets it: that was why t
 first attempt moved nothing, and `printLine`-style calls are everywhere.
 
 Juliet: good-function findings 194 -> 166, recall unchanged. The pinned corpora's
-findings are unchanged. **Open:** the scalar `uninitialized` checker does not read
-the constants (CWE457's 57 false positives); an external non-const global such as
-`globalTrue` is never assumed constant, correctly, and stays a false-positive
-source until a whole-artifact "never written" analysis exists; two modules with a
-`static` of one name drop it from the table, by design.
+findings are unchanged. **Open:** an external non-const global such as `globalTrue`
+is never assumed constant, correctly, and stays a false-positive source until a
+whole-artifact "never written" analysis exists.
+
+**Follow-up: the scalar half reads them too, and many units can share a name.**
+`ScalarAnalysis::with_constants` gives the `uninitialized` checker the same table
+(a load of a constant global is its literal, so `if (STATIC_CONST_FALSE)` refutes
+the dead arm). That alone moved CWE457 only 57 -> 48, and the reason was the table:
+it dropped any `static` name declared in more than one module, and a Juliet artifact
+is hundreds of units each defining `STATIC_CONST_TRUE`, so *both* analyses had been
+seeing almost none of them. The rule is now that a name is kept when every
+declaration is a fixed, initialized one agreeing on the value, and dropped when any
+is not (written, a different value, an `extern` of the same name). Juliet
+good-function findings 166 -> 83 (CWE401 101 -> 51, CWE457 57 -> 28, CWE775 8 -> 4),
+recall unchanged, corpora unchanged.

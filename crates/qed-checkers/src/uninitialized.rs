@@ -248,7 +248,7 @@ impl Checker for Uninitialized {
          case from the one that depends on which path runs";
     const ISSUE_TYPES: &'static [IssueType] = &[UNINITIALIZED_READ, MAYBE_UNINITIALIZED_READ];
 
-    fn analyze(&self, proc: &Procdesc, _summaries: &SummaryStore, log: &mut IssueLog) {
+    fn analyze(&self, proc: &Procdesc, summaries: &SummaryStore, log: &mut IssueLog) {
         let span = debug_span!("uninitialized", procedure = %proc.name());
         let _entered = span.enter();
 
@@ -257,7 +257,8 @@ impl Checker for Uninitialized {
             assigned: AssignedTransfer {
                 marker: PhantomData,
             },
-            scalar: ScalarAnalysis::new(proc),
+            scalar: ScalarAnalysis::new(proc)
+                .with_constants(summaries.global_constants().as_ref().clone()),
         });
         let invariants = fixpoint::analyze(&transfer, &cfg);
         if !invariants.converged() {

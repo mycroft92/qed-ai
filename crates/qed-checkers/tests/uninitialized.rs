@@ -24,6 +24,7 @@ fn findings(source: &str) -> Vec<(String, u32)> {
     );
 
     let summaries = SummaryStore::new();
+    summaries.set_global_constants(qed_ir::global_constants([&module]));
     let mut log = IssueLog::new();
     for proc in &module.procedures {
         if proc.attrs.is_defined {
@@ -380,4 +381,46 @@ define f(&n : i32) : i32 !1:1 {
     // would carry that round and the read would look assigned on iteration two.
     assert_eq!(definite(source), vec![5]);
     assert!(maybe(source).is_empty());
+}
+
+#[test]
+fn a_constant_global_guard_settles_which_branch_runs() {
+    // ```c
+    // static const int K = 1;
+    // int f(void) { int var; if (K) { var = 5; } return var; }
+    // ```
+    // `K` can never change, so the `else` arm is infeasible and `var` is
+    // assigned on every path that exists. Without the constant, this was a
+    // `maybe-uninitialized-read` (Juliet's `STATIC_CONST_TRUE` pattern).
+    let source = r#"
+.language = c
+global static const @K : i32 = 1
+
+define f() : i32 !1:1 {
+  local &var : i32;
+
+  #entry [start]:
+    var_begin &var : i32 !2:7
+    %n0 = load @K : i32 !3:7
+    jmp #then, #else
+
+  #then [prune]:
+    prune [if] %n0 !3:7
+    store &var <- 5 : i32 !3:16
+    jmp #join
+
+  #else [prune]:
+    prune [if] not %n0 !3:7
+    jmp #join
+
+  #join [join]:
+    %n1 = load &var : i32 !4:10
+    ret %n1
+}
+"#;
+    assert!(findings(source).is_empty(), "{:?}", findings(source));
+
+    // The same shape over a global that may change stays a maybe.
+    let mutable = source.replace("global static const @K : i32 = 1", "global @K : i32");
+    assert_eq!(maybe(&mutable), vec![4]);
 }

@@ -51,6 +51,13 @@ never is, because another translation unit may write it. The frontend writes onl
 an initializer it can evaluate to an integer; anything else is left out, never
 approximated, because a reader treats a present initializer as fact.
 
+A program of many units can define the same `static` name many times (Juliet
+compiles hundreds of `static const int STATIC_CONST_TRUE = 1`). Those are
+separate objects, but if every declaration is fixed and they agree on the value,
+the table keeps the name, since whichever copy a procedure reads, the value is
+the same. One declaration that is not (a `static` that is written, a different
+value, an `extern` of the same name) drops the name everywhere.
+
 ### The IR sits above machine level
 
 Field names, types, lvalues, method calls, and scopes all survive. That is not
