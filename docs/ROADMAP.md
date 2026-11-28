@@ -312,6 +312,21 @@ change.
   existing transitive invalidation then covers it. This is a rule the trait cannot
   enforce, so it is written on `REFINES`.
 
+**External confirmation: a finding as a lead for a verifier.** *Built
+(2026-11-28), the QED half only.* A SARIF result carries `properties.lead`
+for the classes a verifier can state as an assertion: `class`
+(`null-dereference` or `divide-by-zero`, a vocabulary of properties, not our
+issue ids), `sink` (the instruction that violates it) and, where there is one,
+`source` (the allocation that can fail). The sink is not the primary location.
+`unchecked-allocation` is reported where a possibly-null pointer is passed on,
+and the dereference is the last step of its trace, often in another procedure,
+so a consumer asserting at the reported line checks the wrong instruction.
+Approximations were already structured in `properties.approximations`; they are
+the probable causes a verifier is handed. The consumer is
+`smash-plus-ultra`'s `--findings`; it still keys on the Clang and Infer rule
+names, so reading `lead` there is its half of the work. Classes with no
+assertion form (leaks, use-after-free, uninitialized, bounds) carry no `lead`.
+
 **Open.** No refiner exists. The first real one is "sound first, confirm second"
 (above), which waits on an over-approximating pass; until then the mechanism is
 exercised by toy checkers in `crates/qed-checkers/tests/stages.rs`.

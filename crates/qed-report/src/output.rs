@@ -402,6 +402,38 @@ mod tests {
     }
 
     #[test]
+    fn an_unchecked_allocation_leads_to_its_dereference_not_its_report() {
+        const T: IssueType = IssueType {
+            id: "unchecked-allocation",
+            ..TYPE
+        };
+        let procedure = Procname::simple(Symbol::from("f"));
+        let file = Symbol::from("a.c");
+        let (alloc, pass, deref) = (Loc::new(file, 2, 5), Loc::new(file, 9, 3), Loc::new(file, 40, 8));
+        let mut log = IssueLog::new();
+        log.report(
+            Issue::new("heap", T, procedure, pass, "passes a null on", Soundness::BoundedComplete)
+                .with_trace(vec![
+                    TraceStep::new(alloc, procedure, "can fail"),
+                    TraceStep::new(pass, procedure, "passed on"),
+                    TraceStep::new(deref, procedure, "dereferenced"),
+                ]),
+        );
+        let value = parsed_sarif(&log);
+        let lead = &value["runs"][0]["results"][0]["properties"]["lead"];
+        assert_eq!(lead["class"], "null-dereference");
+        assert_eq!(lead["sink"]["line"], 40);
+        assert_eq!(lead["sink"]["column"], 8);
+        assert_eq!(lead["source"]["line"], 2);
+    }
+
+    #[test]
+    fn a_class_no_verifier_can_assert_has_no_lead() {
+        let value = parsed_sarif(&sample());
+        assert!(value["runs"][0]["results"][0]["properties"]["lead"].is_null());
+    }
+
+    #[test]
     fn a_trace_becomes_a_code_flow() {
         let value = parsed_sarif(&sample());
         let step = &value["runs"][0]["results"][0]["codeFlows"][0]["threadFlows"][0]["locations"][0];
@@ -530,6 +562,7 @@ fn render_coverage(out: &mut String, log: &IssueLog) {
 /// | `IssueType::default_on` | `defaultConfiguration.enabled` | so a viewer showing "all rules" agrees with what a default run reports |
 /// | `Issue::id()` | `partialFingerprints` | it deliberately excludes the line, so a finding survives the code above it moving — which is exactly what a fingerprint is for |
 /// | `TraceStep`s | `codeFlows[0].threadFlows[0].locations` | the shape GitHub and VS Code render as a walkable path |
+/// | the assertion a verifier could decide | `properties.lead` | `class` and `sink`, because a finding's primary location is where it is reported and the violated instruction can be elsewhere |
 /// | `Approximation`s | `properties.approximations` | where the analysis gave up precision; nothing standard carries it, and dropping it would lose the field a wrong verdict is diagnosed from |
 ///
 /// Locations are absolute `file:` URIs. A relative URI in SARIF is resolved
@@ -588,6 +621,7 @@ pub fn sarif_with_source(log: &IssueLog, tool: &ToolInfo, sources: &mut SourceMa
                     .iter()
                     .map(|stage| serde_json::to_value(stage).unwrap_or(serde_json::Value::Null))
                     .collect(),
+                lead: lead_of(issue),
             },
         })
         .collect();
@@ -694,6 +728,45 @@ fn uri_of(loc: &qed_ir::Loc) -> String {
 }
 
 /// The trace, as the one code flow SARIF renderers walk.
+/// The assertion a finding asks a verifier to decide, or `None` for a class no
+/// verifier has an assertion form for.
+///
+/// A finding's primary location is where QED *reports* it, which is not always
+/// where the property is violated: `unchecked-allocation` is reported at the
+/// call that passes a possibly-null pointer on, and the dereference is several
+/// frames down, in the last step of the trace. A consumer that asserts at the
+/// primary location checks the wrong instruction. The `lead` names the sink
+/// explicitly so nothing has to guess it from the trace.
+///
+/// `class` is a stable vocabulary of properties (`null-dereference`,
+/// `divide-by-zero`), not QED's issue ids: several issue types can be one
+/// property, and the ids are free to change.
+fn lead_of(issue: &Issue) -> Option<SarifLead> {
+    let (class, sink, source) = match issue.issue_type.id {
+        // The sink is the division itself, which is where it is reported.
+        "divide-by-zero" | "maybe-divide-by-zero" => ("divide-by-zero", issue.loc, None),
+        // Reported at the dereference.
+        "null-dereference" => ("null-dereference", issue.loc, None),
+        // Reported where the pointer is passed on; the dereference ends the
+        // trace and the allocation that can fail begins it.
+        "unchecked-allocation" => {
+            let sink = issue.trace.last()?.loc;
+            ("null-dereference", sink, issue.trace.first().map(|s| s.loc))
+        }
+        _ => return None,
+    };
+    let site = |loc: qed_ir::Loc| SarifLeadSite {
+        uri: uri_of(&loc),
+        line: loc.line.max(1),
+        column: loc.col.max(1),
+    };
+    Some(SarifLead {
+        class,
+        sink: site(sink),
+        source: source.map(site),
+    })
+}
+
 fn code_flows(issue: &Issue, sources: &mut SourceMap) -> Vec<SarifCodeFlow> {
     if issue.trace.is_empty() {
         return Vec::new();
@@ -812,6 +885,23 @@ struct SarifResultProperties {
     approximations: Vec<serde_json::Value>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     stages: Vec<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lead: Option<SarifLead>,
+}
+
+#[derive(Serialize)]
+struct SarifLead {
+    class: &'static str,
+    sink: SarifLeadSite,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<SarifLeadSite>,
+}
+
+#[derive(Serialize)]
+struct SarifLeadSite {
+    uri: String,
+    line: u32,
+    column: u32,
 }
 
 #[derive(Serialize)]
