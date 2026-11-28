@@ -117,6 +117,8 @@ pub struct ScalarAnalysis<C, V> {
     constants: std::collections::HashMap<Pvar, i128>,
     /// Procedures that always return one integer ([`return_constant`]).
     returns: std::collections::HashMap<qed_ir::Procname, i128>,
+    /// What the entry state binds before the first instruction runs.
+    seed: Vec<(Pvar, V)>,
     marker: PhantomData<fn() -> (C, V)>,
 }
 
@@ -126,6 +128,7 @@ impl<C: ProcCfg, V: ScalarValue> ScalarAnalysis<C, V> {
             escaping: escaping_places(proc),
             constants: Default::default(),
             returns: Default::default(),
+            seed: Vec::new(),
             marker: PhantomData,
         }
     }
@@ -144,6 +147,16 @@ impl<C: ProcCfg, V: ScalarValue> ScalarAnalysis<C, V> {
         returns: std::collections::HashMap<qed_ir::Procname, i128>,
     ) -> Self {
         self.returns = returns;
+        self
+    }
+
+    /// Start with `pvar` holding `value` instead of nothing known.
+    ///
+    /// How a checker asks "what happens in this procedure if the caller passes
+    /// this?": seed a formal, run, and read what the invariants say. A variable
+    /// whose address is taken is not tracked, and seeding it does nothing.
+    pub fn with_seed(mut self, pvar: Pvar, value: V) -> Self {
+        self.seed.push((pvar, value));
         self
     }
 
@@ -286,7 +299,14 @@ impl<C: ProcCfg, V: ScalarValue> TransferFunctions for ScalarAnalysis<C, V> {
 
     fn initial(&self, _cfg: &C, _entry: NodeId) -> Self::Domain {
         // Nothing is known on entry: formals and globals are unconstrained.
-        Lifted::Value(Pair::new(ScalarEnv::top(), LoadLinks::top()))
+        let env = self
+            .seed
+            .iter()
+            .filter(|(pvar, _)| self.is_tracked(*pvar))
+            .fold(ScalarEnv::top(), |env, (pvar, value)| {
+                env.insert(Place::Var(*pvar), value.clone())
+            });
+        Lifted::Value(Pair::new(env, LoadLinks::top()))
     }
 
     fn exec_instr(

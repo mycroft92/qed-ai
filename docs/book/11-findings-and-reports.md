@@ -52,7 +52,8 @@ some assumption was too coarse, so QED lists every assumption that applied:
 | `MissingSummary` | a callee had no summary; its effects are unknown |
 | `UnresolvedCall` | a call through a function pointer or virtual call; target unknown |
 | `AddressTaken` | a variable's address escaped, so it was tracked conservatively |
-| `WidenedLoop` | a loop was widened, so values in it are weaker than the program guarantees |
+| `WidenedLoop` | this finding's path went through a loop that was widened or left by summary, so it is not one real execution |
+| `AbstractedCallee` | a call applied a callee summary that itself went through such a loop |
 | `NonConvergent` | the analysis never settled; everything from it is a guess |
 | `IncompleteInput` | the run did not see everything (partial capture, failed unit) |
 | `SearchTruncated` | the bounded search was cut off; findings are real but silence proves nothing |
@@ -60,6 +61,11 @@ some assumption was too coarse, so QED lists every assumption that applied:
 "None" is a real answer. It means the checker claims the verdict rests on nothing
 it knowingly gave up, so if it is still wrong, look for a bug in the checker or
 the lowering, not in lost precision.
+
+Approximations belong to the **path** a finding was found on, not to the
+procedure. A null dereference that happens before a summarized loop never went
+through it, so it does not list it; one that happens after, or inside a callee
+that did, does.
 
 ## Soundness, on every finding
 
@@ -72,6 +78,12 @@ the lowering, not in lost precision.
 
 Users should never have to guess how much to trust a line. QED does not hide
 this in documentation; it prints it on the finding.
+
+The label is per finding, not only per checker. The heap checker is
+bounded-complete, but a finding whose path went through an abstraction (a loop
+left by summary, or a callee that did) is reported as **heuristic**, because
+"this is a path that exists" no longer holds for it. Where one site is reached
+both by a real path and by an abstracted one, the real one is reported.
 
 ## Collecting: the issue log
 
@@ -122,7 +134,16 @@ that are **called from analyzed code** are listed; every C program declares
 |---|---|---|
 | `--format text` (default) | human-readable, with source quotes | the terminal |
 | `--format json` | everything, structured | scripts, other tools |
-| `--format sarif` | SARIF 2.1.0 | CI annotations, IDE problem panes |
+| `--format sarif` | SARIF 2.1.0 | CI annotations, IDE problem panes, other verifiers |
+
+A SARIF result also carries `properties.lead` when the finding is a null
+dereference or a division by zero: the property (`class`), the instruction that
+violates it (`sink`) and, if there is one, the allocation that can fail
+(`source`). The sink is not always the reported line. An unchecked allocation is
+reported where the possibly-null pointer is passed on, and the dereference is the
+last step of its trace, often in another procedure. A verifier that wants to
+decide the finding asserts at the sink. `properties.approximations` lists what the
+finding rests on, so a verifier knows which assumptions to attack.
 
 Reports go to **stdout**; diagnostics and logs go to **stderr**, always. So
 `qed analyze --format json > out.json` just works.

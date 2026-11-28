@@ -91,8 +91,13 @@ where the guard fails, and everything the body wrote is **forgotten** but marked
 as written, so the array is not reported as uninitialized. The code after the loop
 then runs.
 
-That is an over-approximation, and the tool says so: the finding carries a
-**WidenedLoop** note. It refuses when it cannot name what the body writes: a call
+That is an over-approximation, and the tool says so. Every state carries the set
+of abstractions its path has gone through; a finding takes the set of the path it
+was found on and lists a **WidenedLoop** note for each loop, or an
+**AbstractedCallee** note when the loop was inside a callee whose summary it
+applied (a summary records whether the path it describes went through one). Such
+a finding is labelled heuristic rather than bounded-complete. A finding on a path
+that never reached the loop carries nothing. It refuses when it cannot name what the body writes: a call
 in the body, a pointer the loop moves, a counter that is not a known constant, or
 a forgotten variable that holds a pointer (forgetting the only reference to an
 allocation would invent a leak). Those loops are cut, as before.

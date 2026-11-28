@@ -15,8 +15,10 @@ changed.*
 A summary is what one procedure's analysis leaves behind for the analyses of its
 callers. What it contains is the checker's choice. The heap checker's summary
 holds, for each way the procedure can run, a precondition, a postcondition and a
-return value (chapter 10). The store requires only that a summary can be written
-to disk and shared between threads.
+return value (chapter 10). The `divide-by-zero` and `array-bounds` summaries are
+lists of formals that must not be zero, or must be a valid index into an array of
+a given length, each with the place where the harm lands (chapter 9). The store
+requires only that a summary can be written to disk and shared between threads.
 
 ### The store
 
@@ -75,7 +77,10 @@ On disk, in one `redb` file (a small embedded database):
 | `summaries` | for each procedure and checker, the summary as JSON |
 
 All keys start with the artifact's name, so two artifacts that share a file never
-read or evict each other's entries.
+read or evict each other's entries. The name also carries a digest of the
+artifact's global constants: a summary may have read a global as its initializer,
+and that is not visible in the procedure's own hash, so a different initializer
+anywhere in the artifact is a different scope and nothing stale is offered.
 
 ### Deciding what changed: two hashes
 

@@ -52,10 +52,28 @@ define f() : i32 !1:1 {
 }
 
 #[test]
-fn an_unknown_divisor_is_a_maybe() {
-    // A formal the analysis cannot bound reads as ⊤, and ⊤ may be zero. This
-    // is the over-approximation that makes the two buckets worth having: it is
-    // a real possibility, not a demonstration.
+fn an_unknown_divisor_that_is_not_a_parameter_is_a_maybe() {
+    // A value the analysis cannot bound reads as ⊤, and ⊤ may be zero. It comes
+    // from a call here, not from a parameter, so no caller can be blamed.
+    assert_eq!(
+        findings(
+            r#"
+.language = c
+define f() : i32 !1:1 {
+  #entry [start]:
+    %n0 = call rand() : i32 !2:14
+    ret 100 / %n0
+}
+"#
+        ),
+        vec![("maybe-divide-by-zero".to_string(), 2)]
+    );
+}
+
+#[test]
+fn a_division_by_a_parameter_is_latent_not_reported_where_it_is() {
+    // `100 / n` for an unconstrained formal is a requirement on the callers,
+    // not a finding in `f`: nothing here is wrong until someone passes zero.
     assert_eq!(
         findings(
             r#"
@@ -67,8 +85,118 @@ define f(&n : i32) : i32 !1:1 {
 }
 "#
         ),
-        vec![("maybe-divide-by-zero".to_string(), 2)]
+        vec![]
     );
+}
+
+const DIVIDER: &str = r#"
+.language = c
+define divide(&n : i32) : i32 !1:1 {
+  #entry [start]:
+    %n0 = load &n : i32 !2:14
+    ret 100 / %n0
+}
+"#;
+
+#[test]
+fn a_caller_that_passes_zero_makes_it_manifest() {
+    let source = format!(
+        r#"{DIVIDER}
+define g() : i32 !10:1 {{
+  #entry [start]:
+    %r = call divide(0 : i32) : i32 !11:10
+    ret %r
+}}
+"#
+    );
+    assert_eq!(
+        findings(&source),
+        vec![("divide-by-zero".to_string(), 11)]
+    );
+}
+
+#[test]
+fn a_caller_that_passes_something_unknown_is_not_blamed() {
+    // Passing a value nothing is known about is not passing zero. It is the
+    // caller's own parameter, so the requirement moves up a level instead.
+    let source = format!(
+        r#"{DIVIDER}
+define g(&m : i32) : i32 !10:1 {{
+  #entry [start]:
+    %m0 = load &m : i32 !11:17
+    %r = call divide(%m0 : i32) : i32 !11:10
+    ret %r
+}}
+"#
+    );
+    assert_eq!(findings(&source), vec![]);
+}
+
+#[test]
+fn a_requirement_travels_up_to_the_caller_that_passes_zero() {
+    let source = format!(
+        r#"{DIVIDER}
+define mid(&m : i32) : i32 !10:1 {{
+  #entry [start]:
+    %m0 = load &m : i32 !11:17
+    %r = call divide(%m0 : i32) : i32 !11:10
+    ret %r
+}}
+define top() : i32 !20:1 {{
+  #entry [start]:
+    %r = call mid(0 : i32) : i32 !21:10
+    ret %r
+}}
+"#
+    );
+    assert_eq!(findings(&source), vec![("divide-by-zero".to_string(), 21)]);
+}
+
+#[test]
+fn a_guard_in_the_callee_removes_the_requirement() {
+    let source = r#"
+.language = c
+define divide(&n : i32) : i32 !1:1 {
+  #entry [start]:
+    %n0 = load &n : i32 !2:7
+    jmp #ok, #bad
+  #ok [prune]:
+    prune [if] (%n0 != 0)
+    ret 100 / %n0
+  #bad [prune]:
+    prune [if] not (%n0 != 0)
+    ret 0
+}
+define g() : i32 !10:1 {
+  #entry [start]:
+    %r = call divide(0 : i32) : i32 !11:10
+    ret %r
+}
+"#;
+    assert_eq!(findings(source), vec![]);
+}
+
+#[test]
+fn the_finding_at_the_call_ends_at_the_division() {
+    let source = format!(
+        r#"{DIVIDER}
+define g() : i32 !10:1 {{
+  #entry [start]:
+    %r = call divide(0 : i32) : i32 !11:10
+    ret %r
+}}
+"#
+    );
+    let module = qed_textual::parse_module(&source).unwrap();
+    let summaries = SummaryStore::new();
+    let mut log = IssueLog::new();
+    for proc in &module.procedures {
+        DivideByZero.analyze(proc, &summaries, &mut log);
+    }
+    let issue = &log.issues()[0];
+    assert!(issue.message.contains("passes zero to `divide`"), "{}", issue.message);
+    assert_eq!(issue.trace.len(), 2);
+    assert_eq!(issue.trace[1].loc.line, 2, "the last step is the division");
 }
 
 #[test]

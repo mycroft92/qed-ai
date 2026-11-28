@@ -93,16 +93,37 @@ Which checkers run?
 | `constant-condition` | a branch condition that always has the same value | Heuristic | intervals | forward |
 | `heap` | use-after-free, null dereference, leaks, … (chapter 10) | BoundedComplete | abstract heap | exploration |
 
-### Why "maybe-" findings are off by default
+### Latent and manifest in the scalar checkers
 
 `divide-by-zero` has two issue types. *"The divisor here is always zero"* is
-rare and almost always real. *"The divisor can be zero"* is far more common: a
-function that divides by its own parameter has an unconstrained divisor, which
-reads as "may be zero" even when every caller checks first. Whether that is noise
-has to be measured on real code, so it is off by default. The cure is the idea the
-heap checker already uses (chapter 10): record "this function needs `n != 0`" as a
-demand on callers, and report only where a caller cannot meet it. Moving the scalar
-checkers to that is the next planned step. `maybe-array-bounds` is the same story.
+rare and almost always real. *"The divisor can be zero"* is far more common, and
+off by default, because a function that divides by its own parameter has an
+unconstrained divisor, which reads as "may be zero" even when every caller checks
+first.
+
+So a division by a parameter is not reported where it is. It becomes a demand on
+callers (chapter 10 explains the idea for the heap): the checker's summary says
+"this function divides by its formal number 0", and the finding appears at a
+caller that passes zero, with a trace that ends at the division. A caller that
+passes its *own* parameter passes the demand up a level. A guard in the callee
+(`if (n != 0)`) means no demand at all.
+
+How the checker finds the demand: it analyzes the procedure again with one
+integer formal held at zero on entry. A division that is then worse than it was
+(possibly zero before, certainly zero now) depends on that formal. A division
+whose divisor does not come from a parameter, a call result for instance, is
+still reported where it is, as a maybe.
+
+`array-bounds` works the same way for an index that is a parameter used as it
+is: `xs[i]` with a four-element `xs` becomes "formal `i` must be in `[0, 4)`",
+checked at each caller against the argument's interval. It tells the two cases
+apart by running with the formal at two different in-range values and seeing the
+index follow it exactly. An index that is some function of the parameter
+(`xs[i + 1]`) is not a bound a caller can be checked against, so it stays a
+possible finding where it is.
+
+The `maybe-` types remain off by default: a caller that passes a value it knows
+nothing about, other than its own parameter, is still only a maybe.
 
 ### Two checkers worth a closer look
 

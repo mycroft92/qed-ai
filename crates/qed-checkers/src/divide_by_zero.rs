@@ -98,12 +98,14 @@ use qed_absint::domains::scalar::{ScalarAnalysis, ScalarEnv};
 use qed_absint::transfer::Disjunctive;
 use qed_absint::domains::scalar::{LoadLinks, ScalarValue};
 use qed_absint::{AbstractDomain, Replay, fixpoint};
-use qed_ir::{BinOp, Exp, Instr, Loc, Procdesc};
-use qed_report::{Approximation, Issue, IssueLog, IssueType, Severity, Soundness};
-use qed_summaries::SummaryStore;
+use qed_ir::{BinOp, Const, Exp, Instr, Loc, Procdesc, Procname};
+use qed_report::{Approximation, Issue, IssueLog, IssueType, Severity, Soundness, TraceStep};
+use qed_summaries::{ProcId, SummaryKind, SummaryStore};
+use serde::{Deserialize, Serialize};
 use tracing::{debug, debug_span, trace};
 
 use crate::Checker;
+use crate::latent::Site;
 
 /// Every path that reaches here divides by zero.
 pub const DIVIDE_BY_ZERO: IssueType = IssueType {
@@ -137,8 +139,37 @@ const BOUND: usize = Effort::LOW;
 type Analysis<'a> = Disjunctive<ScalarAnalysis<Forward<'a>, Intervals>, BOUND>;
 type State = Disjuncts<Lifted<Pair<ScalarEnv<Intervals>, LoadLinks>>, BOUND>;
 
+/// What a procedure leaves for its callers: the formals that, passed as zero,
+/// make it divide by zero.
+///
+/// Each is a **latent** defect. It is not reported where the division is, since
+/// there the divisor is just an unknown parameter; it is reported at a caller
+/// that passes zero, where it becomes **manifest**, with the division as the
+/// last step of the trace.
+#[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize)]
+pub struct DivideSummary {
+    pub requires: Vec<Requirement>,
+}
+
+/// One formal that must not be zero, and why.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Requirement {
+    /// Position among the callee's formals.
+    pub formal: u32,
+    /// Where the zero ends up divided by.
+    pub at: Site,
+    /// When the zero is passed on to another procedure rather than divided by
+    /// here, that procedure.
+    pub through: Option<String>,
+}
+
 #[derive(Default)]
 pub struct DivideByZero;
+
+impl SummaryKind for DivideByZero {
+    const NAME: &'static str = "divide-by-zero";
+    type Summary = DivideSummary;
+}
 
 impl Checker for DivideByZero {
     const NAME: &'static str = "divide-by-zero";
@@ -146,51 +177,176 @@ impl Checker for DivideByZero {
     const SUMMARY: &'static str = "finds divisions whose divisor can be zero";
     const ISSUE_TYPES: &'static [IssueType] = &[DIVIDE_BY_ZERO, MAYBE_DIVIDE_BY_ZERO];
 
-    fn analyze(&self, proc: &Procdesc, _summaries: &SummaryStore, log: &mut IssueLog) {
+    fn analyze(&self, proc: &Procdesc, summaries: &SummaryStore, log: &mut IssueLog) {
         let span = debug_span!("divide-by-zero", procedure = %proc.name());
         let _entered = span.enter();
 
-        let analysis: Analysis<'_> = Disjunctive::new(ScalarAnalysis::new(proc));
-        let cfg = Forward::new(proc);
-        let invariants = fixpoint::analyze(&analysis, &cfg);
-        if !invariants.converged() {
+        let Some(base) = scan(proc, summaries, None) else {
             debug!("did not converge; not reporting");
             return;
-        }
+        };
 
-        for node in cfg.nodes() {
-            let Some(entry) = invariants.pre(node) else {
+        // What would happen if a caller passed zero for each integer formal?
+        // A site that gets *worse* under that seed depends on the formal, and
+        // is a requirement of this procedure instead of a finding in it.
+        let mut requires: Vec<Requirement> = Vec::new();
+        let mut explained: Vec<Key> = Vec::new();
+        for (index, (pvar, ty)) in proc.attrs.formals.iter().enumerate() {
+            if !matches!(ty.kind(), qed_ir::TyKind::Int(_)) {
+                continue;
+            }
+            let Some(seeded) = scan(proc, summaries, Some(*pvar)) else {
                 continue;
             };
-            if entry.is_bottom() {
-                continue; // unreachable
-            }
-
-            // Replayed: a `prune` earlier in the node may already have refuted
-            // the alternative a later division would have been judged against.
-            let replay: Replay<'_, State> = Replay::of(&analysis, &cfg, node, entry.clone());
-            for step in replay.steps() {
-                for (divisor, at) in divisions_in(step.instr) {
-                    if let Some(verdict) = verdict_for(&analysis, &step.pre, &divisor) {
-                        trace!(?divisor, ?verdict, "divisor can be zero");
-                        report(proc, at, verdict, &step.pre, log);
-                    }
+            let mut found = false;
+            for hit in &seeded {
+                let before = base.iter().find(|b| b.key == hit.key).map_or(0, |b| b.strength());
+                if hit.strength() <= before {
+                    continue;
+                }
+                explained.push(hit.key);
+                if !found {
+                    found = true;
+                    requires.push(Requirement {
+                        formal: index as u32,
+                        at: Site::of(hit.at),
+                        through: hit.callee.map(|callee| callee.name.as_str().to_string()),
+                    });
                 }
             }
+        }
 
-            // The terminator too. `return a / b` puts the division in
-            // `Terminator::Ret`, not in any instruction — and a checker that
-            // walks only instructions is silent on the commonest shape there
-            // is, without anything indicating it looked.
-            let after = replay.after();
-            for (divisor, at) in divisions_in_terminator(proc, node) {
-                if let Some(verdict) = verdict_for(&analysis, after, &divisor) {
-                    trace!(?divisor, ?verdict, "divisor can be zero");
-                    report(proc, at, verdict, after, log);
-                }
+        let summary = DivideSummary { requires };
+        let id = ProcId::of(proc.name());
+        if summaries.get::<DivideByZero>(&id).as_deref() != Some(&summary) {
+            summaries.put::<DivideByZero>(id, summary);
+        }
+
+        for hit in &base {
+            match (hit.verdict, hit.callee) {
+                // Zero on every path: a defect here, whatever the callers do.
+                (Verdict::Always, None) => report(proc, hit, log),
+                (Verdict::Always, Some(_)) => report(proc, hit, log),
+                // Possibly zero. If the value comes from a parameter, the
+                // callers decide, and the report goes to one that passes zero.
+                (Verdict::Sometimes, _) if explained.contains(&hit.key) => {}
+                (Verdict::Sometimes, _) => report(proc, hit, log),
             }
         }
     }
+}
+
+/// Where in a procedure: a node and an index, the terminator counting as one
+/// past the instructions.
+type Key = (qed_ir::NodeId, usize);
+
+/// A place where a divisor, or an argument a callee divides by, can be zero.
+struct Hit {
+    key: Key,
+    at: Loc,
+    verdict: Verdict,
+    state_saturated: bool,
+    /// Set when this is a call passing zero to a callee that divides by it.
+    callee: Option<Procname>,
+    requirement: Option<Requirement>,
+}
+
+impl Hit {
+    fn strength(&self) -> u8 {
+        match self.verdict {
+            Verdict::Sometimes => 1,
+            Verdict::Always => 2,
+        }
+    }
+}
+
+/// Every site in `proc` whose divisor can be zero, with `seed` (a formal) held
+/// at zero on entry when given. `None` if the analysis did not converge.
+fn scan(proc: &Procdesc, summaries: &SummaryStore, seed: Option<qed_ir::Pvar>) -> Option<Vec<Hit>> {
+    let mut inner = ScalarAnalysis::new(proc);
+    if let Some(pvar) = seed {
+        inner = inner.with_seed(pvar, Intervals::constant(0));
+    }
+    let analysis: Analysis<'_> = Disjunctive::new(inner);
+    let cfg = Forward::new(proc);
+    let invariants = fixpoint::analyze(&analysis, &cfg);
+    if !invariants.converged() {
+        return None;
+    }
+
+    let mut hits = Vec::new();
+    for node in cfg.nodes() {
+        let Some(entry) = invariants.pre(node) else {
+            continue;
+        };
+        if entry.is_bottom() {
+            continue; // unreachable
+        }
+
+        // Replayed: a `prune` earlier in the node may already have refuted
+        // the alternative a later division would have been judged against.
+        let replay: Replay<'_, State> = Replay::of(&analysis, &cfg, node, entry.clone());
+        for (index, step) in replay.steps().enumerate() {
+            for (divisor, at) in divisions_in(step.instr) {
+                if let Some(verdict) = verdict_for(&analysis, &step.pre, &divisor) {
+                    trace!(?divisor, ?verdict, "divisor can be zero");
+                    hits.push(Hit {
+                        key: (node, index),
+                        at,
+                        verdict,
+                        state_saturated: step.pre.saturated(),
+                        callee: None,
+                        requirement: None,
+                    });
+                }
+            }
+            // A call that passes a callee the zero it divides by.
+            if let Instr::Call {
+                callee: Exp::Const(Const::Fun(name)),
+                args,
+                loc,
+                ..
+            } = step.instr
+                && let Some(summary) = summaries.get::<DivideByZero>(&ProcId::of(*name))
+            {
+                for requirement in &summary.requires {
+                    let Some((arg, _)) = args.get(requirement.formal as usize) else {
+                        continue;
+                    };
+                    if let Some(verdict) = verdict_for(&analysis, &step.pre, arg) {
+                        hits.push(Hit {
+                            key: (node, index),
+                            at: *loc,
+                            verdict,
+                            state_saturated: step.pre.saturated(),
+                            callee: Some(*name),
+                            requirement: Some(requirement.clone()),
+                        });
+                    }
+                }
+            }
+        }
+
+        // The terminator too. `return a / b` puts the division in
+        // `Terminator::Ret`, not in any instruction — and a checker that
+        // walks only instructions is silent on the commonest shape there
+        // is, without anything indicating it looked.
+        let after = replay.after();
+        for (divisor, at) in divisions_in_terminator(proc, node) {
+            if let Some(verdict) = verdict_for(&analysis, after, &divisor) {
+                trace!(?divisor, ?verdict, "divisor can be zero");
+                hits.push(Hit {
+                    key: (node, usize::MAX),
+                    at,
+                    verdict,
+                    state_saturated: after.saturated(),
+                    callee: None,
+                    requirement: None,
+                });
+            }
+        }
+    }
+    Some(hits)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -235,37 +391,64 @@ fn verdict_for(analysis: &Analysis<'_>, state: &State, divisor: &Exp) -> Option<
     })
 }
 
-fn report(proc: &Procdesc, at: Loc, verdict: Verdict, state: &State, log: &mut IssueLog) {
-    let (issue_type, message) = match verdict {
-        Verdict::Always => (
+fn report(proc: &Procdesc, hit: &Hit, log: &mut IssueLog) {
+    let at = hit.at;
+    let (issue_type, message) = match (hit.verdict, hit.callee) {
+        (Verdict::Always, None) => (
             DIVIDE_BY_ZERO,
             "the divisor here is zero on every path that reaches it".to_string(),
         ),
-        Verdict::Sometimes => (
+        (Verdict::Always, Some(callee)) => (
+            DIVIDE_BY_ZERO,
+            format!(
+                "this call passes zero to `{}`, which divides by it",
+                callee.name.as_str()
+            ),
+        ),
+        (Verdict::Sometimes, None) => (
             MAYBE_DIVIDE_BY_ZERO,
             "the divisor here can be zero".to_string(),
+        ),
+        (Verdict::Sometimes, Some(callee)) => (
+            MAYBE_DIVIDE_BY_ZERO,
+            format!(
+                "this call can pass zero to `{}`, which divides by it",
+                callee.name.as_str()
+            ),
         ),
     };
 
     let mut approximations = Vec::new();
-    if state.saturated() {
+    if hit.state_saturated {
         // Past the bound alternatives were merged, so this verdict was reached
         // by something closer to the merged analysis than the disjunctive one.
         // A reader deciding whether to believe it should know which.
         approximations.push(Approximation::WidenedLoop { at });
     }
 
-    log.report(
-        Issue::new(
-            DivideByZero::NAME,
-            issue_type,
-            proc.name(),
-            at,
-            message,
-            <DivideByZero as Checker>::SOUNDNESS,
-        )
-        .with_approximations(approximations),
-    );
+    let mut issue = Issue::new(
+        <DivideByZero as Checker>::NAME,
+        issue_type,
+        proc.name(),
+        at,
+        message,
+        <DivideByZero as Checker>::SOUNDNESS,
+    )
+    .with_approximations(approximations);
+
+    // Where the zero ends up: the callee's own division, so a reader sees the
+    // whole path without opening the callee.
+    if let (Some(callee), Some(requirement)) = (hit.callee, &hit.requirement) {
+        let how = match &requirement.through {
+            Some(next) => format!("passes it on to `{next}`"),
+            None => "divides by it here".to_string(),
+        };
+        issue = issue.with_trace(vec![
+            TraceStep::new(at, proc.name(), format!("zero is passed to `{}` here", callee.name.as_str())),
+            TraceStep::new(requirement.at.loc(), callee, format!("`{}` {how}", callee.name.as_str())),
+        ]);
+    }
+    log.report(issue);
 }
 
 // -------------------------------------------------------------- finding them

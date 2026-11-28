@@ -440,7 +440,8 @@ fn internal_linkage_is_qualified_by_translation_unit() {
 
 // -- issue types a checker declares unready ---------------------------------
 
-/// Write a procedure that divides by an unconstrained parameter, which is
+/// Write a procedure that divides by an unconstrained value that is not a
+/// parameter (a parameter would be a requirement on callers), which is
 /// `maybe-divide-by-zero` and nothing else.
 fn maybe_divisor(dir: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
@@ -448,9 +449,9 @@ fn maybe_divisor(dir: &Path) -> PathBuf {
     std::fs::write(
         &path,
         ".language = c\n\
-         define f(&n : i32) : i32 !1:1 {\n\
+         define f() : i32 !1:1 {\n\
          \x20 #entry [start]:\n\
-         \x20   %n0 = load &n : i32 !2:7\n\
+         \x20   %n0 = call rand() : i32 !2:7\n\
          \x20   ret 100 / %n0\n\
          }\n",
     )

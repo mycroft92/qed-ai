@@ -106,7 +106,8 @@ Where two branches meet. Ch. 8.
 
 **Latent / manifest.** A bug whose cause is outside the function is latent. When a
 caller can't satisfy the function's demand, it becomes manifest, at that call.
-Ch. 10.
+The heap checker (ch. 10) and the scalar checkers `divide-by-zero` and
+`array-bounds` (ch. 9) all work this way.
 
 **Lattice.** A set of descriptions with an ordering and a join. Ch. 8.
 

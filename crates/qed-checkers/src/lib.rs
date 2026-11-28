@@ -8,13 +8,14 @@
 //!
 //! `Checker::analyze` receives the summary store, and a checker that leaves
 //! something for its callers also implements `SummaryKind` and is registered
-//! with `Registered::with_summary`. Only `heap` does so far; the rest are
-//! intraprocedural and have no summary type to name.
+//! with `Registered::with_summary`. `heap`, `divide-by-zero` and `array-bounds` do; the rest
+//! are intraprocedural and have no summary type to name.
 
 pub mod array_bounds;
 pub mod constant_condition;
 pub mod divide_by_zero;
 pub mod heap;
+pub mod latent;
 pub mod liveness;
 pub mod missing_return;
 pub mod uninitialized;
@@ -253,10 +254,10 @@ pub const REGISTRY: &[Registered] = &[
     Registered::of::<liveness::Liveness>(),
     Registered::of::<missing_return::MissingReturn>(),
     Registered::of::<uninitialized::Uninitialized>(),
-    Registered::of::<divide_by_zero::DivideByZero>(),
+    Registered::with_summary::<divide_by_zero::DivideByZero>(),
     Registered::of::<unused_parameter::UnusedParameter>(),
     Registered::of::<constant_condition::ConstantCondition>(),
-    Registered::of::<array_bounds::ArrayBounds>(),
+    Registered::with_summary::<array_bounds::ArrayBounds>(),
     Registered::with_summary::<heap::Heap>(),
 ];
 

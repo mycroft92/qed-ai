@@ -19,9 +19,12 @@ fn findings(source: &str) -> Vec<(String, u32)> {
         errors.join("\n  ")
     );
 
+    // One store for the module, so a callee's summary is there for its caller;
+    // callees are written first.
+    let summaries = SummaryStore::new();
     let mut log = IssueLog::new();
     for proc in &module.procedures {
-        ArrayBounds.analyze(proc, &SummaryStore::new(), &mut log);
+        ArrayBounds.analyze(proc, &summaries, &mut log);
     }
     log.issues()
         .iter()
@@ -147,18 +150,108 @@ define f(&i : i32) : i32 !1:1 {
 }
 
 #[test]
-fn an_unconstrained_index_is_only_a_maybe() {
+fn an_unconstrained_index_that_is_not_a_parameter_is_only_a_maybe() {
     assert_eq!(
         findings(
             r#"
 .language = c
-define f(&i : i32) : i32 !1:1 {
+define f() : i32 !1:1 {
+  local &xs : [4]i32;
+
+  #entry [start]:
+    var_begin &xs : [4]i32 !2:7
+    %n0 = call rand() : i32 !3:7
+    %n1 = load &xs[%n0] : i32 !3:10
+    ret %n1
+}
+"#
+        ),
+        vec![("maybe-array-bounds".to_string(), 3)]
+    );
+}
+
+#[test]
+fn an_index_that_is_a_parameter_is_latent_not_reported_where_it_is() {
+    assert_eq!(findings(INDEXER), vec![]);
+}
+
+/// Indexes a four-element array with its parameter, as it is.
+const INDEXER: &str = r#"
+.language = c
+define get(&i : i32) : i32 !1:1 {
   local &xs : [4]i32;
 
   #entry [start]:
     var_begin &xs : [4]i32 !2:7
     %n0 = load &i : i32 !3:7
     %n1 = load &xs[%n0] : i32 !3:10
+    ret %n1
+}
+"#;
+
+#[test]
+fn a_caller_that_passes_an_index_past_the_end_makes_it_manifest() {
+    let source = format!(
+        r#"{INDEXER}
+define g() : i32 !10:1 {{
+  #entry [start]:
+    %r = call get(9 : i32) : i32 !11:10
+    ret %r
+}}
+"#
+    );
+    assert_eq!(findings(&source), vec![("array-bounds".to_string(), 11)]);
+}
+
+#[test]
+fn a_caller_that_passes_a_valid_index_is_not_blamed() {
+    let source = format!(
+        r#"{INDEXER}
+define g() : i32 !10:1 {{
+  #entry [start]:
+    %r = call get(2 : i32) : i32 !11:10
+    ret %r
+}}
+"#
+    );
+    assert_eq!(findings(&source), vec![]);
+}
+
+#[test]
+fn a_requirement_travels_up_to_the_caller_that_passes_a_bad_index() {
+    let source = format!(
+        r#"{INDEXER}
+define mid(&m : i32) : i32 !10:1 {{
+  #entry [start]:
+    %m0 = load &m : i32 !11:17
+    %r = call get(%m0 : i32) : i32 !11:10
+    ret %r
+}}
+define top() : i32 !20:1 {{
+  #entry [start]:
+    %r = call mid(-1 : i32) : i32 !21:10
+    ret %r
+}}
+"#
+    );
+    assert_eq!(findings(&source), vec![("array-bounds".to_string(), 21)]);
+}
+
+#[test]
+fn an_index_that_is_a_function_of_the_parameter_stays_a_possible_finding() {
+    // `xs[i + 1]` is not a bound on `i` a caller can be checked against, so it
+    // is left where it is rather than guessed at.
+    assert_eq!(
+        findings(
+            r#"
+.language = c
+define get(&i : i32) : i32 !1:1 {
+  local &xs : [4]i32;
+
+  #entry [start]:
+    var_begin &xs : [4]i32 !2:7
+    %n0 = load &i : i32 !3:7
+    %n1 = load &xs[(%n0 + 1)] : i32 !3:10
     ret %n1
 }
 "#
