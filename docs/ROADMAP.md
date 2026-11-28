@@ -376,6 +376,24 @@ Turns wave 0's constant-size `array-bounds` into the real check: `[0, len-1]`
 where `len` is a parameter. Also the prerequisite for loop-bound inference,
 which is why cost is four waves later rather than adjacent.
 
+**Decided (2026-11-28): relational, and lengths from the heap.** The value domain
+for this wave is a **zone** (`domains/zone.rs`): difference constraints `x - y <= c`
+over a procedure's values, so `i < n` is remembered as a relation and survives a
+join. It was chosen over intervals with symbolic bounds because the check this
+wave exists for, `a[i]` against a length `n` after `for (i = 0; i < n; i++)`,
+needs the relation between two variables, which a non-relational domain cannot
+hold. Lengths come from the heap: an allocation records its size symbolically
+(`malloc(n)` is `n` bytes), so a pointer into it has a length a zone can compare
+an index with.
+
+Built: the zone domain, with the lattice laws and a widening that terminates.
+Not built, in this order: (1) a zone alongside the scalar environment, updated by
+loads, stores of `x`, `x ± c`, constants, and the guards of a `prune`; (2) sizes on
+heap allocations, and a pointer's offset against them; (3) `array-bounds` and
+`divide-by-zero` reading both, with the wave-2 summaries recording a relation to a
+formal instead of a probe; (4) integer overflow, which wants the zone's bounds and
+the type's width.
+
 ### Wave 4 — C++ object lifetime (**L**, **GI**)
 
 | Checker | Infer origin |

@@ -88,9 +88,34 @@ run time.
 | **Constants** (`constants.rs`) | each variable is a known integer or unknown | engine tests; the simplest case |
 | **Intervals** (`intervals.rs`) | each variable is a range `[lo, hi]` | bounds, loops |
 | **Interval sets** (`interval_set.rs`) | a union of up to four ranges | `x != 0`, which is not one range |
+| **Zones** (`zone.rs`) | how variables relate by difference: `i - n <= -1` | not yet read by a checker; the relational half of symbolic checking |
 | **Scalar environment** (`scalar.rs`) | the above, over all the variables of a procedure | `divide-by-zero`, `array-bounds`, `uninitialized`, `constant-condition` |
 | **Liveness sets** (inside `liveness.rs`) | which variables are read later | `liveness`, `unused-parameter` |
 | **Heap** (`domains/heap/`) | a graph of memory with facts per address | `heap` |
+
+### Zones: what intervals cannot say
+
+An interval describes one variable at a time, so after `if (i < n)` it knows
+nothing about `i` beyond what it already knew, unless `n` is a constant. A **zone**
+keeps constraints of the form `x - y <= c`, so it remembers `i - n <= -1`, and the
+fact survives a join and a loop. That is the fact a bounds check needs: `a[i]` is
+safe when `i` is below the length `n`.
+
+A bound on one variable is a difference against a special zero node (`x <= 5` is
+`x - 0 <= 5`), so there is only one kind of constraint. Constraints imply others
+(`x - y <= 1` and `y - z <= 2` give `x - z <= 3`), and the zone is compared and
+joined in its *closed* form, where every implied constraint is listed. Closing
+is cubic in the number of variables mentioned, so a zone is meant to hold the
+handful of values a procedure compares, and `limit` forgets the rest.
+
+One thing is not closed on purpose: the result of widening. Widening drops the
+constraints that grew, and closing what is left would re-derive some of them with
+looser bounds and could climb forever. Everything that reads a widened zone closes
+a copy first, which is also why two zones compare equal when they mean the same
+thing, not only when they are stored the same way.
+
+What a zone cannot say: `x + y <= c`, or anything with a product. An assignment
+from an expression it cannot read forgets the target.
 
 ### Why interval *sets*
 
