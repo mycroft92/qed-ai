@@ -9,3 +9,4 @@ pub mod heap;
 pub mod interval_set;
 pub mod intervals;
 pub mod scalar;
+pub mod zone;

@@ -20,6 +20,7 @@ use qed_absint::HasTop;
 use qed_absint::domains::interval_set::IntervalSet;
 use qed_absint::domains::intervals::{Bound, Interval};
 use qed_absint::domains::scalar::ScalarValue;
+use qed_absint::domains::zone::{Node, Zone};
 use qed_absint::{CountDomain, Traced};
 use qed_ir::BinOp;
 use qed_absint::{
@@ -146,6 +147,17 @@ macro_rules! check_domain_laws {
 
 // ------------------------------------------------------------------ strategies
 
+/// Zones over three variables, built the way an analysis builds them: from
+/// top, by assuming differences. Some are contradictory and so bottom.
+fn zone() -> impl Strategy<Value = Zone<u8>> {
+    let node = prop_oneof![Just(Node::Zero), (0u8..3).prop_map(Node::Var)];
+    prop::collection::vec((node.clone(), node, -3i128..4), 0..5).prop_map(|constraints| {
+        constraints
+            .into_iter()
+            .fold(Zone::top(), |zone, (x, y, c)| zone.assume_le(x, y, c))
+    })
+}
+
 fn flat() -> impl Strategy<Value = Flat<i128>> {
     prop_oneof![
         Just(Flat::Bottom),
@@ -262,6 +274,7 @@ fn disjuncts() -> impl Strategy<Value = Disjuncts<FiniteSet<u8>, 16>> {
 
 // Every lattice gets the ordering laws.
 check_lattice_laws!(flat_lattice, Flat<i128>, flat());
+check_lattice_laws!(zone_lattice, Zone<u8>, zone());
 check_lattice_laws!(interval_lattice, Interval, interval());
 check_lattice_laws!(interval_set_lattice, IntervalSet<16>, interval_set());
 check_lattice_laws!(traced_lattice, Traced<Interval>, traced_interval());
@@ -281,6 +294,7 @@ check_lattice_laws!(disjuncts_lattice, Disjuncts<FiniteSet<u8>, 16>, disjuncts()
 // Only those with a least element get the bottom laws. The inverted map and
 // set are absent on purpose: they are `LatticeValue` and nothing more.
 check_domain_laws!(flat_domain, Flat<i128>, flat());
+check_domain_laws!(zone_domain, Zone<u8>, zone());
 check_domain_laws!(interval_domain, Interval, interval());
 check_domain_laws!(interval_set_domain, IntervalSet<16>, interval_set());
 check_domain_laws!(traced_domain, Traced<Interval>, traced_interval());
