@@ -335,13 +335,19 @@ exercised by toy checkers in `crates/qed-checkers/tests/stages.rs`.
 
 | Checker | Infer origin | State |
 |---|---|---|
-| latent → manifest promotion, across every checker | Pulse | built for `heap`; **not** yet for `divide-by-zero` and `array-bounds` |
+| latent → manifest promotion, across every checker | Pulse | built for `heap`, `divide-by-zero` and `array-bounds` |
 | `topl` — typestate over user-supplied automata | Topl | not built; waits on checker options |
 
 `HEAP.md` §9 predicted this and it held: preconditions came out of abduction as
 a by-product, so for the heap checker the latent → manifest split exists and
 is what makes `unchecked-allocation` reportable at the caller. What is left of
-the wave is moving the *scalar* checkers onto the same mechanism, and `topl`.
+the wave is `topl`. The scalar checkers are on the same mechanism: a procedure's
+summary lists the formals that must not be zero, or must index inside an array of
+known length, and the finding lands on the caller that passes the bad value. They
+find the requirements by re-running the procedure with a formal seeded, not by
+abduction, so what they record is exactly what the scalar domain can express; an
+index that is a function of a parameter is not recorded, and the symbolic domain
+of wave 3 is what covers it.
 
 The wave whose position is the most arguable, and the argument for it being
 this early is worth stating.

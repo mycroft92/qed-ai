@@ -75,21 +75,27 @@
 //! branching than [`Effort`] allows degrades to the merged analysis and its
 //! precision. A finding that was decided after saturation says so.
 //!
-//! # Why `maybe` is still off by default
+//! # Latent and manifest
 //!
-//! The reason has changed and shrunk. It is no longer that guarded code is
-//! misread — it is that **unguarded code on an unconstrained value reports**,
-//! and intraprocedurally that is most divisions by a parameter:
+//! A division by a *parameter* is not wrong where it is:
 //!
 //! ```c
-//! int f(int n) { return 100 / n; }   // ⊤ may be zero, so: reported
+//! int f(int n) { return 100 / n; }   // wrong only for a caller that passes 0
 //! ```
 //!
-//! Whether that is noise or a finding worth having depends on how often real
-//! callers already guarantee it, which is a question about corpora rather than
-//! about representation — so it waits on findings baselines over `benchmarks/`
-//! rather than on another domain. [`DIVIDE_BY_ZERO`], which requires the
-//! divisor to be *definitely* zero, is unaffected and stays on.
+//! So it is not reported there. The checker analyzes the procedure again for each
+//! integer formal, holding that formal at zero on entry; a division that is
+//! worse under the seed than without it depends on that formal, and the
+//! procedure's [`DivideSummary`] records the formal and the division. A caller
+//! that passes zero gets the finding, at the call, with the division as the last
+//! step of the trace; a caller that passes its own parameter passes the
+//! requirement up. A division whose divisor is unknown for any other reason (a
+//! call result) is still reported where it is, as a maybe.
+//!
+//! `maybe-divide-by-zero` stays off by default: a caller that passes a value
+//! nothing is known about, other than its own parameter, is a possibility, not a
+//! finding. [`DIVIDE_BY_ZERO`], which requires the divisor to be *definitely*
+//! zero, stays on.
 
 use qed_absint::cfg::{Forward, ProcCfg};
 use qed_absint::combinators::{Disjuncts, Effort, Lifted, Pair};

@@ -65,11 +65,19 @@
 //! # Soundness
 //!
 //! `Heuristic`, and the `maybe` bucket ships off by default. An index the
-//! analysis cannot bound reads as ⊤, and ⊤ is out of bounds for every array —
-//! so with it on, every `xs[i]` for a parameter `i` reports. That is the same
-//! trade `maybe-divide-by-zero` documents, and it is a question about how often
-//! callers already guarantee the bound, which preconditions (wave 2) answer and
-//! this checker cannot.
+//! analysis cannot bound reads as ⊤, and ⊤ is out of bounds for every array.
+//!
+//! # Latent and manifest
+//!
+//! `xs[i]` for a parameter `i` is not wrong where it is; it is wrong at a caller
+//! that passes an `i` outside `[0, len)`. When the index is the parameter as it
+//! is, the procedure's [`BoundsSummary`] records "formal `i` must be in
+//! `[0, len)`", and each caller is checked against the interval of its argument.
+//! The checker finds these by running the procedure with the formal held at two
+//! different in-range values: a site that is safe under both, and whose index
+//! follows the formal exactly, depends on it as it is. An index that is some
+//! function of the parameter (`xs[i + 1]`) is not a bound on the argument, so it
+//! stays a possible finding where it is.
 
 use qed_absint::cfg::{Forward, ProcCfg};
 use qed_absint::combinators::Lifted;
