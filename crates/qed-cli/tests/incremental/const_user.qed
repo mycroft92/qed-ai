@@ -1,0 +1,14 @@
+.language = c
+global const @mode : i32 !1:18
+define make() : *i32 !1:1 {
+  #entry [start]:
+    %m = load @mode : i32 !2:7
+    jmp #on, #off
+  #on [prune]:
+    prune [if] (%m == 0)
+    %p = call __qed_alloc() : *i32 !3:7
+    ret %p
+  #off [prune]:
+    prune [if] not (%m == 0)
+    ret 0
+}

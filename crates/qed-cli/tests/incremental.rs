@@ -200,3 +200,34 @@ fn rebuild_ignores_the_cache_and_reports_everything_again() {
         full.stdout
     );
 }
+
+#[test]
+fn a_changed_global_initializer_in_another_file_is_not_answered_from_the_cache() {
+    // `make` reads `mode`, which another file initializes. The procedure's own
+    // hash does not change when the initializer does, so a cache keyed on it
+    // alone answers with a summary that read the old value.
+    let work = scratch("constants");
+    let cache = work.join("qed.cache");
+    let run = |constants: &str| {
+        let output = Command::new(qed())
+            .args(["analyze", "--checkers", "heap", "--cache"])
+            .arg(&cache)
+            .arg(fixtures().join(constants))
+            .arg(fixtures().join("const_user.qed"))
+            .output()
+            .expect("qed should run");
+        String::from_utf8_lossy(&output.stderr).to_string()
+    };
+
+    run("const_v1.qed");
+    let changed = run("const_v2.qed");
+    assert!(
+        changed.contains("reused 0 from cache"),
+        "the initializer changed, so the summary must be recomputed:\n{changed}"
+    );
+    let same = run("const_v2.qed");
+    assert!(
+        same.contains("reused 1 from cache"),
+        "and an unchanged one must still be reused:\n{same}"
+    );
+}

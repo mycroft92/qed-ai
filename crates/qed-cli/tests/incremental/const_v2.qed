@@ -1,0 +1,2 @@
+.language = c
+global const @mode : i32 = 1 !1:18

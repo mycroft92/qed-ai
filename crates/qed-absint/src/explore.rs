@@ -53,7 +53,7 @@
 //! and is reported as an exit of that kind.
 
 use crate::combinators::Effort;
-use crate::domains::heap::{AbsVal, Callees, Fault, HeapAnalysis, HeapState, Portable};
+use crate::domains::heap::{AbsVal, Callees, Crossing, Fault, HeapAnalysis, HeapState, Portable};
 use crate::domains::scalar::{Place, ScalarValue};
 use crate::loops::{self, LoopShapes};
 use crate::wto::Wto;
@@ -188,6 +188,9 @@ pub struct Located {
     pub node: NodeId,
     pub index: usize,
     pub fault: Fault,
+    /// What the path to this fault passed through. Empty means the witness is
+    /// one real execution.
+    pub crossed: Vec<Crossing>,
 }
 
 /// An instruction about to execute, and the state it executes in.
@@ -261,13 +264,19 @@ pub fn explore_observed<V: Portable, C: Callees>(
                     pre: &state,
                     instr,
                 });
+                let state_crossed = state.crossed();
                 let outcome = analysis.step(state, instr);
                 let has_fault = !outcome.faults.is_empty();
                 for fault in outcome.faults {
+                    let mut crossed = state_crossed.clone();
+                    if fault.via_abstracted && let Some(callee) = fault.via {
+                        crossed.push(Crossing::Callee(callee));
+                    }
                     faults.push(Located {
                         node: work.node,
                         index,
                         fault,
+                        crossed,
                     });
                 }
                 if outcome.next.is_empty() && !has_fault {
@@ -460,7 +469,11 @@ impl<V: ScalarValue> Search<V> {
             if summarized {
                 *self.summarized.entry(node).or_insert(0) += 1;
             }
-            state = left;
+            state = if summarized {
+                left.cross(Crossing::Loop(node))
+            } else {
+                left
+            };
             // The loop is over on this path, run or summarized: the guard
             // fails at the head, the body's prune refutes, the exit's holds.
             // Counts left over from the iterations would cut the body before
@@ -476,7 +489,11 @@ impl<V: ScalarValue> Search<V> {
         let canonical = state.canonical();
         if self.explored[slot]
             .iter()
-            .any(|prior| canonical.leq_canonical(prior))
+            // A state is covered only by one that is no *less* abstracted: a
+            // clean path must not be dropped because a path through a loop
+            // summary reached the same shape first, or its findings would be
+            // reported as resting on an abstraction they never used.
+            .any(|prior| canonical.leq_canonical(prior) && canonical.crossed_covers(prior))
         {
             self.subsumed += 1;
             return;

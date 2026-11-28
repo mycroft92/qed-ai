@@ -155,6 +155,10 @@ pub enum Approximation {
         #[serde(serialize_with = "serialize_loc")]
         at: Loc,
     },
+    /// A call applied a callee's spec that was itself derived from a path
+    /// through an abstraction (a loop left by summary). The finding's witness is
+    /// real in this procedure and abstracted below the call.
+    AbstractedCallee { callee: String },
     /// The fixpoint hit its iteration limit. Everything derived from it is a
     /// guess; a checker should normally refuse to report at all.
     NonConvergent,
@@ -204,6 +208,11 @@ impl fmt::Display for Approximation {
             Approximation::WidenedLoop { at } => {
                 write!(f, "the loop at {at} was widened, weakening what is known inside it")
             }
+            Approximation::AbstractedCallee { callee } => write!(
+                f,
+                "`{callee}` was applied from a summary that left a loop abstractly, so the \
+                 path below the call is not one real execution"
+            ),
             Approximation::AssumedWholeProgram => f.write_str(
                 "the artifact was assumed to be the whole program, so a global nothing in it \
                  writes was read as its initializer",

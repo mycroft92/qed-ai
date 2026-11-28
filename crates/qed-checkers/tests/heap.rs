@@ -11,7 +11,7 @@
 use qed_checkers::Checker;
 use qed_checkers::heap::Heap;
 use qed_ir::Module;
-use qed_report::{Approximation, Issue, IssueLog};
+use qed_report::{Approximation, Issue, IssueLog, Soundness};
 use qed_summaries::{ProcId, SummaryStore};
 
 struct Run {
@@ -765,22 +765,7 @@ define f(&m : i32) : i32 !1:1 {
     );
 }
 
-#[test]
-fn a_loop_left_by_summary_says_so_on_its_findings() {
-    // A counting loop to 100 is far past the unrolling limit, so it is left by
-    // summary. The null dereference before it is still real, and the finding
-    // says the loop after it was abstracted.
-    let run = analyze(
-        r#"
-.language = c
-define f() : i32 !1:1 {
-  local &i : i32;
-  #entry [start]:
-    var_begin &i : i32 !2:3
-    store &i <- 0 : i32 !2:7
-    %p = call __qed_alloc() : *i32 !3:7
-    store %p <- 1 : i32 !4:3
-    jmp #head
+const LOOP_100: &str = r#"
   #head [join]:
     %n0 = load &i : i32 !5:10
     jmp #body, #out
@@ -788,12 +773,67 @@ define f() : i32 !1:1 {
     prune [if] (%n0 < 100)
     store &i <- (%n0 + 1) : i32 !5:20
     jmp #head
+"#;
+
+#[test]
+fn a_finding_before_a_summarized_loop_does_not_rest_on_it() {
+    // A counting loop to 100 is far past the unrolling limit, so it is left by
+    // summary. The null dereference *before* it ends the path where it happens,
+    // so the witness never reaches the loop: it is a real path, and claiming
+    // otherwise is the procedure-wide labelling this replaced.
+    let run = analyze(&format!(
+        r#"
+.language = c
+define f() : i32 !1:1 {{
+  local &i : i32;
+  #entry [start]:
+    var_begin &i : i32 !2:3
+    store &i <- 0 : i32 !2:7
+    %p = call __qed_alloc() : *i32 !3:7
+    store %p <- 1 : i32 !4:3
+    jmp #head
+{LOOP_100}
   #out [prune]:
     prune [if] not (%n0 < 100)
     ret 0
-}
-"#,
+}}
+"#
+    ));
+    let issue = &run.of("unchecked-allocation")[0];
+    assert!(
+        !issue
+            .approximations
+            .iter()
+            .any(|a| matches!(a, Approximation::WidenedLoop { .. })),
+        "{:?}",
+        issue.approximations
     );
+    assert_eq!(issue.soundness, Soundness::BoundedComplete);
+}
+
+#[test]
+fn a_finding_after_a_summarized_loop_says_so_and_is_not_a_real_path() {
+    // The same loop, now between the allocation and the dereference. The path
+    // that fails the allocation, summarizes the loop and then dereferences is a
+    // path in an over-approximation of the loop, and the finding says so.
+    let run = analyze(&format!(
+        r#"
+.language = c
+define f() : i32 !1:1 {{
+  local &i : i32;
+  #entry [start]:
+    var_begin &i : i32 !2:3
+    store &i <- 0 : i32 !2:7
+    %p = call __qed_alloc() : *i32 !3:7
+    jmp #head
+{LOOP_100}
+  #out [prune]:
+    prune [if] not (%n0 < 100)
+    store %p <- 1 : i32 !6:3
+    ret 0
+}}
+"#
+    ));
     let issue = &run.of("unchecked-allocation")[0];
     assert!(
         issue
@@ -803,6 +843,7 @@ define f() : i32 !1:1 {
         "{:?}",
         issue.approximations
     );
+    assert_eq!(issue.soundness, Soundness::Heuristic);
     assert!(
         !issue
             .approximations
@@ -811,6 +852,52 @@ define f() : i32 !1:1 {
         "nothing was cut: {:?}",
         issue.approximations
     );
+}
+
+#[test]
+fn a_callee_summary_that_left_a_loop_by_summary_marks_the_callers_finding() {
+    // `make` allocates and then runs a loop past the unrolling limit, so the
+    // spec that returns the possibly-null pointer was derived from a path
+    // through a summarized loop. `f` dereferences what it returns. `f` itself
+    // has no loop, so nothing in its own search crossed an abstraction; the
+    // label has to come across the call.
+    let run = analyze(&format!(
+        r#"
+.language = c
+define make() : *i32 !1:1 {{
+  local &i : i32;
+  #entry [start]:
+    var_begin &i : i32 !2:3
+    store &i <- 0 : i32 !2:7
+    %p = call __qed_alloc() : *i32 !3:7
+    jmp #head
+{LOOP_100}
+  #out [prune]:
+    prune [if] not (%n0 < 100)
+    ret %p
+}}
+define f() : i32 !10:1 {{
+  #entry [start]:
+    %q = call make() : *i32 !11:7
+    store %q <- 1 : i32 !12:3
+    ret 0
+}}
+"#
+    ));
+    let issue = run
+        .of("unchecked-allocation")
+        .into_iter()
+        .find(|i| i.loc.line >= 10) // reported in `f`, not in `make`
+        .expect("a finding in f");
+    assert!(
+        issue
+            .approximations
+            .iter()
+            .any(|a| matches!(a, Approximation::AbstractedCallee { callee } if callee == "make")),
+        "{:?}",
+        issue.approximations
+    );
+    assert_eq!(issue.soundness, Soundness::Heuristic);
 }
 
 /// A callee that frees `arr[2]` releases the caller's `arr[2]`.

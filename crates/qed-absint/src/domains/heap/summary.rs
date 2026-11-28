@@ -159,6 +159,11 @@ pub struct Spec {
     /// that is the program's own, and that distinction has to cross the call.
     /// The caller re-creates the marker from this.
     pub failure: Option<WireAttr>,
+    /// Set when the path this spec describes crossed an abstraction (a loop left
+    /// by summary, or a callee's spec that did). A caller applying it inherits
+    /// the label, so a finding built on it does not read as a real path.
+    #[serde(default)]
+    pub abstracted: bool,
 }
 
 /// A piece of memory: edges, attributes, and what is known of values.
@@ -623,6 +628,7 @@ impl Spec {
             inputs: wire_inputs,
             ret: exit.returned.and_then(|returned| numbering.get(returned)),
             failure,
+            abstracted: !state.crossed.is_empty(),
         }
     }
 }
@@ -666,8 +672,14 @@ impl<V: Portable, C: Callees> HeapAnalysis<V, C> {
         let mut result = StepResult::default();
         for spec in &summary.specs {
             match self.apply_spec(state.clone(), spec, callee, &values, ret, loc) {
+                Applied::State(next) if spec.abstracted => {
+                    result.next.push(next.cross(super::fault::Crossing::Callee(*callee)))
+                }
                 Applied::State(next) => result.next.push(next),
-                Applied::Fault(fault) => result.faults.push(fault),
+                Applied::Fault(mut fault) => {
+                    fault.via_abstracted |= spec.abstracted;
+                    result.faults.push(fault)
+                }
                 Applied::Inapplicable => {}
             }
         }

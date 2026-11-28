@@ -387,7 +387,15 @@ pub fn run(args: &[String], logging: &crate::logging::Options) -> ExitCode {
     // Scoped to this artifact. Two artifacts share one file but never each
     // other's entries, which is what keeps them independent — and what will
     // let them run concurrently.
-    let outcome = match open_cache(&options).map(|c| c.map(|c| c.for_artifact(&artifact.id))) {
+    //
+    // The scope also names what the artifact's global constants were. A summary
+    // read a global as its initializer, which does not show up in the
+    // procedure's own hash: change the initializer in another file and the
+    // procedure is unchanged while its summary is wrong.
+    // A different digest is a different scope, so a stale summary is never
+    // offered; the old entries are simply never asked for.
+    let scope = format!("{}#{}", artifact.id, constants_digest(&summaries));
+    let outcome = match open_cache(&options).map(|c| c.map(|c| c.for_artifact(&scope))) {
         Err(code) => return code,
         // Incremental: analyze what changed and whatever its summaries reach.
         Ok(Some(cache)) if !options.rebuild => {
@@ -1177,4 +1185,26 @@ fn coverage_of(modules: &[&Module], models: &[Module]) -> qed_report::Coverage {
         called_without_body: called,
         modelled: modelled_and_used,
     }
+}
+
+/// A hash of the global constants an artifact's summaries were allowed to
+/// assume: which globals never change, and what they hold.
+///
+/// Sorted by name, so the digest does not depend on a map's iteration order.
+///
+/// Only globals, deliberately. The other constants table, procedures that
+/// always return one integer, is read by `uninitialized`, which leaves no
+/// summary, so nothing cached depends on it. Folding it in would also throw the
+/// whole cache away whenever a function stopped returning a constant, which an
+/// ordinary edit does. A checker that caches a summary computed from return
+/// constants must add them here.
+fn constants_digest(summaries: &SummaryStore) -> String {
+    let mut lines: Vec<String> = summaries
+        .global_constants()
+        .iter()
+        .map(|(pvar, value)| format!("g {pvar} {value}"))
+        .collect();
+    lines.sort();
+    let hash = qed_summaries::hash_bytes(lines.join("\n").as_bytes());
+    format!("{hash}")
 }

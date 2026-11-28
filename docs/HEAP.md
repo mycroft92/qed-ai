@@ -899,7 +899,30 @@ carries `Approximation::AssumedWholeProgram`, and the flag is part of the summar
 cache's identity, so a cache written without it does not answer with it. Juliet runs
 with the flag, and defines `globalTrue/False/Five` in `models/support.qed` because
 `io.c` cannot be lowered. Good-function findings 37 -> 0, recall unchanged, corpora
-unchanged (they are not run with it). **Open:** a change to a global's initializer in
-*another* file does not invalidate a cached summary that read it; the cache keys a
-procedure by its own IR. A coarse fix is to put the constants table's digest into the
-cache's identity, as the flag is now.
+unchanged (they are not run with it). *Was open, fixed in 32:* a change to a global's
+initializer in another file did not invalidate a cached summary that read it.
+
+**32. An approximation belongs to a path, not to a procedure.** The checker used to
+attach every approximation of a procedure to every finding in it, so a null
+dereference before a summarized loop was labelled as resting on the loop, and the
+opposite failure was invisible: a finding built from a *callee's* spec that had
+left a loop by summary carried nothing, because `HeapSummary` recorded only
+`truncated`. Now `HeapState` carries `crossed`, a set of `Crossing`s (`Loop(head)`
+when a counted loop is left by summary, `Callee(name)` when a call applies a spec
+that was itself abstracted). Each `Located` fault and each `Exit` reads the set of
+the path it was found on; `Spec::abstracted` carries it across a call (serde
+default, so it is one more field on the wire, and a cache from another build is
+discarded as before). A finding that crossed anything is `Soundness::Heuristic`
+instead of `BoundedComplete` — the claim "this is a path that exists" is withdrawn
+for it, per finding — and lists `WidenedLoop` / `AbstractedCallee`. Two tie-breaks
+keep the stronger claim: the site reported is the one reached without crossing
+(for faults and for leaks), and exploration does not subsume a clean state under a
+prior one that crossed something. `Located::crossed` and `HeapState::crossed` are
+not part of what a state means, so `leq_canonical` ignores them. Juliet 1277/2792,
+0 good-function findings, and the benchmark findings are unchanged: this relabels,
+it does not add or remove findings. **Also fixed here:** the cache scope is now
+`artifact#digest-of-global-constants`, so a changed initializer in another file is a
+different scope (the return-constants table is deliberately not in the digest: only
+`uninitialized` reads it, and it leaves no summary). **Open:** `uninitialized`,
+`divide-by-zero` and `missing_return` still attach their approximations per
+procedure; they have no summaries to carry, so only the first half applies to them.

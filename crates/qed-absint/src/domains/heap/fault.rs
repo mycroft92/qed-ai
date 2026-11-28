@@ -16,7 +16,7 @@
 
 use crate::combinators::Event;
 use super::attrs::InvalidReason;
-use qed_ir::{Loc, Procname};
+use qed_ir::{Loc, NodeId, Procname};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FaultKind {
@@ -41,6 +41,21 @@ impl FaultKind {
     }
 }
 
+/// An abstraction a path passed through, which makes it something other than one
+/// real execution.
+///
+/// A finding whose witness crossed none of these is a path that exists. One that
+/// crossed any is a path in an over-approximation of the program, and a report
+/// should say which.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub enum Crossing {
+    /// A counted loop was left by summary instead of by running it. The head.
+    Loop(NodeId),
+    /// A call applied a callee's spec that was itself derived from a path that
+    /// crossed something.
+    Callee(Procname),
+}
+
 /// A bug found on one path.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Fault {
@@ -59,6 +74,9 @@ pub struct Fault {
     pub via: Option<Procname>,
     /// The callee's own account of where it dereferenced the address.
     pub via_events: Vec<Event>,
+    /// Set when the callee spec that produced this fault was itself derived
+    /// from abstracted paths. The call site's own state does not show it.
+    pub via_abstracted: bool,
 }
 
 impl Fault {
@@ -71,6 +89,7 @@ impl Fault {
             events: Vec::new(),
             via: None,
             via_events: Vec::new(),
+            via_abstracted: false,
         }
     }
 }

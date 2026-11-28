@@ -43,7 +43,7 @@
 //! rest — fields, and memory that came from an allocation.
 
 use qed_absint::domains::heap::{
-    AllocKind, AttrKey, Callees, Fault, FaultKind, HeapAnalysis, HeapState, HeapSummary,
+    AllocKind, AttrKey, Callees, Crossing, Fault, FaultKind, HeapAnalysis, HeapState, HeapSummary,
     InvalidReason,
 };
 use qed_absint::domains::interval_set::Intervals;
@@ -239,24 +239,36 @@ fn report_faults(
     // allocation having failed, the report is the one that does not need the
     // failure: it is the stronger claim, and it would be lost if the weaker
     // path happened to be found first.
-    let mut best: std::collections::BTreeMap<(usize, usize, String), &Fault> =
+    //
+    // Likewise a path that crossed no abstraction beats one that did: the same
+    // site reached by a real execution and by one through a loop summary is
+    // reported as the real one, and keeps the stronger claim.
+    let mut best: std::collections::BTreeMap<(usize, usize, String), (&Fault, &[Crossing])> =
         std::collections::BTreeMap::new();
-    for Located { node, index, fault } in &exploration.faults {
+    for Located {
+        node,
+        index,
+        fault,
+        crossed,
+    } in &exploration.faults
+    {
         let instr = &proc.node(*node).instrs[*index];
         if !wanted(fault, instr) {
             continue;
         }
         let key = (node.0 as usize, *index, format!("{:?}", fault.kind));
         let needs_failure = |f: &Fault| f.reason == Some(InvalidReason::AllocationFailed);
+        let rank = |f: &Fault, c: &[Crossing]| (needs_failure(f), !c.is_empty());
         match best.get(&key) {
-            Some(existing) if !needs_failure(existing) || needs_failure(fault) => {}
+            Some((existing, existing_crossed))
+                if rank(existing, existing_crossed) <= rank(fault, crossed) => {}
             _ => {
-                best.insert(key, fault);
+                best.insert(key, (fault, crossed.as_slice()));
             }
         }
     }
-    for fault in best.values() {
-        log.report(issue_for(proc, fault, approximations));
+    for (fault, crossed) in best.values() {
+        log.report(issue_for(proc, fault, crossed, approximations));
     }
 }
 
@@ -277,7 +289,12 @@ fn wanted(fault: &Fault, instr: &Instr) -> bool {
     }
 }
 
-fn issue_for(proc: &Procdesc, fault: &Fault, approximations: &[Approximation]) -> Issue {
+fn issue_for(
+    proc: &Procdesc,
+    fault: &Fault,
+    crossed: &[Crossing],
+    approximations: &[Approximation],
+) -> Issue {
     let (issue_type, message) = describe(fault);
     Issue::new(
         <Heap as Checker>::NAME,
@@ -285,10 +302,53 @@ fn issue_for(proc: &Procdesc, fault: &Fault, approximations: &[Approximation]) -
         proc.name(),
         fault.at,
         message,
-        <Heap as Checker>::SOUNDNESS,
+        soundness_of(crossed),
     )
     .with_trace(trace_of(proc, fault))
-    .with_approximations(approximations.to_vec())
+    .with_approximations(with_crossings(proc, approximations, crossed))
+}
+
+/// What a finding rests on. The checker is `BoundedComplete`: every finding is
+/// a path that exists. A witness that crossed an abstraction is a path in an
+/// over-approximation instead, and the claim is withdrawn for it.
+fn soundness_of(crossed: &[Crossing]) -> Soundness {
+    if crossed.is_empty() {
+        <Heap as Checker>::SOUNDNESS
+    } else {
+        Soundness::Heuristic
+    }
+}
+
+/// The procedure-wide approximations, plus the ones *this* witness crossed.
+fn with_crossings(
+    proc: &Procdesc,
+    approximations: &[Approximation],
+    crossed: &[Crossing],
+) -> Vec<Approximation> {
+    let mut out = approximations.to_vec();
+    for crossing in crossed {
+        let approximation = match crossing {
+            Crossing::Loop(node) => Approximation::WidenedLoop {
+                at: first_loc(proc, *node),
+            },
+            Crossing::Callee(callee) => Approximation::AbstractedCallee {
+                callee: callee.name.as_str().to_string(),
+            },
+        };
+        if !out.contains(&approximation) {
+            out.push(approximation);
+        }
+    }
+    out
+}
+
+/// The first position a node has: its own, or its first instruction's.
+fn first_loc(proc: &Procdesc, node: NodeId) -> Loc {
+    let node = proc.node(node);
+    std::iter::once(node.loc)
+        .chain(node.instrs.iter().map(|instr| instr.loc()))
+        .find(|loc| loc.line != 0)
+        .unwrap_or(node.loc)
 }
 
 fn describe(fault: &Fault) -> (IssueType, String) {
@@ -402,11 +462,16 @@ fn report_exits(
     let mut leaked: HashSet<Loc> = HashSet::new();
     let mut escaped: HashSet<NodeId> = HashSet::new();
 
-    for exit in &exploration.exits {
+    // Exits that crossed nothing first, so where one site is reached both by a
+    // real execution and through an abstraction, the report is the real one.
+    let mut exits: Vec<&qed_absint::explore::Exit<Intervals>> = exploration.exits.iter().collect();
+    exits.sort_by_key(|exit| !exit.state.crossed().is_empty());
+    for exit in exits {
         if exit.kind != qed_absint::explore::ExitKind::Return {
             continue; // an exception edge's state is wrong until wave 4
         }
         let state: &HeapState<Intervals> = &exit.state;
+        let crossed = state.crossed();
         let reachable = state.escapes(exit.returned);
         // Deterministic order, so the finding set does not depend on a hash
         // map's iteration order.
@@ -465,10 +530,10 @@ fn report_exits(
                         proc.name(),
                         origin,
                         format!("{noun} {verb} here is never released{qualifier}"),
-                        <Heap as Checker>::SOUNDNESS,
+                        soundness_of(&crossed),
                     )
                     .with_trace(trace)
-                    .with_approximations(approximations.to_vec()),
+                    .with_approximations(with_crossings(proc, approximations, &crossed)),
                 );
             }
 
@@ -495,10 +560,10 @@ fn report_exits(
                         proc.name(),
                         at,
                         "the address of a local variable is reachable after the variable is gone",
-                        <Heap as Checker>::SOUNDNESS,
+                        soundness_of(&crossed),
                     )
                     .with_trace(trace)
-                    .with_approximations(approximations.to_vec()),
+                    .with_approximations(with_crossings(proc, approximations, &crossed)),
                 );
             }
         }
@@ -546,17 +611,9 @@ fn approximations_of(
         });
     }
 
-    // A loop left by summary was abstracted: its counter set to the exit value
-    // and what its body wrote forgotten. Paths through it are not real
-    // executions, and the finding should not read as though they were.
-    for summarized in &exploration.summarized {
-        let node = proc.node(summarized.node);
-        let at = std::iter::once(node.loc)
-            .chain(node.instrs.iter().map(|instr| instr.loc()))
-            .find(|loc| loc.line != 0)
-            .unwrap_or(node.loc);
-        out.push(Approximation::WidenedLoop { at });
-    }
+    // A loop left by summary is *not* listed here. It is a property of a path,
+    // not of the procedure: a finding on a path that never entered the loop
+    // does not rest on it. Each witness carries its own `Crossing`s.
 
     let mut missing: Vec<Procname> = Vec::new();
     for node in proc.nodes() {

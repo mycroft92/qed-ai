@@ -80,7 +80,7 @@ pub mod summary;
 
 pub use absval::{AbsVal, AbsValGen};
 pub use attrs::{AllocKind, Attr, AttrKey, Attrs, InvalidReason};
-pub use fault::{Fault, FaultKind};
+pub use fault::{Crossing, Fault, FaultKind};
 pub use graph::{Access, Edges, Graph};
 pub use summary::{Callees, HeapSummary, NoCallees, Portable, Spec};
 
@@ -130,6 +130,10 @@ pub struct HeapState<V: ScalarValue> {
     path: PathCond<V>,
     /// What the procedure has needed from its caller so far.
     provenance: Provenance,
+    /// The abstractions this path has passed through, so a finding can say
+    /// whether its witness is one real execution or rests on something coarser.
+    /// Not part of what the state *means*: it is ignored by [`Self::leq_canonical`].
+    crossed: imbl::OrdSet<Crossing>,
 }
 
 /// The precondition, built as execution discovers what it needed.
@@ -204,7 +208,27 @@ impl<V: ScalarValue> HeapState<V> {
             attrs: AttrMap::new(),
             path: PathCond::top(),
             provenance: Provenance::default(),
+            crossed: imbl::OrdSet::new(),
         }
+    }
+
+    /// Record that this path passed through `crossing`.
+    pub fn cross(&self, crossing: Crossing) -> HeapState<V> {
+        HeapState {
+            crossed: self.crossed.update(crossing),
+            ..self.clone()
+        }
+    }
+
+    /// Whether this state has passed through everything `prior` has, so that
+    /// `prior` already stands for it as a witness.
+    pub fn crossed_covers(&self, prior: &HeapState<V>) -> bool {
+        prior.crossed.is_subset(&self.crossed)
+    }
+
+    /// The abstractions this path has passed through, in a fixed order.
+    pub fn crossed(&self) -> Vec<Crossing> {
+        self.crossed.iter().copied().collect()
     }
 
     // ------------------------------------------------------------ reading it
@@ -697,6 +721,7 @@ impl<V: ScalarValue> HeapState<V> {
                     .map(|(value, (op, lhs, rhs))| (rename(value), (*op, rename(lhs), rename(rhs))))
                     .collect(),
             },
+            crossed: self.crossed.clone(),
         }
     }
 
